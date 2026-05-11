@@ -63,3 +63,91 @@ class CpuState:
         sign_bit = 1 << (width - 1)
         self.set_z(v == 0)
         self.set_n(bool(v & sign_bit))
+
+
+# --- execution ------------------------------------------------------------
+from .decoder import AddrMode, Instruction  # noqa: E402
+from .memory import Memory                  # noqa: E402
+
+
+class _Halt(Exception):
+    """Raised by RTS to unwind the run loop."""
+
+
+def _effective_addr(insn: Instruction, cpu: "CpuState") -> int:
+    if insn.mode is AddrMode.DP:
+        return (cpu.dp + insn.operand) & 0xFFFF
+    if insn.mode is AddrMode.ABS:
+        return ((cpu.db << 16) | insn.operand) & 0xFFFFFF
+    raise RuntimeError(f"effective addr undefined for {insn}")
+
+
+def execute(insn: Instruction, cpu: "CpuState", mem: Memory,
+            labels: dict[str, int]) -> int | None:
+    """Execute *insn*. Returns a new PC if control-flow changed, else None."""
+    op = insn.opcode
+
+    if op == "LDA":
+        if insn.mode is AddrMode.IMM:
+            v = insn.operand & 0xFF
+        else:
+            v = mem.read8(_effective_addr(insn, cpu))
+        cpu.a = (cpu.a & 0xFF00) | v
+        cpu.set_zn(v, 8)
+        return None
+
+    if op == "LDX":
+        if insn.mode is AddrMode.IMM:
+            v = insn.operand & 0xFF
+        else:
+            v = mem.read8(_effective_addr(insn, cpu))
+        cpu.x = (cpu.x & 0xFF00) | v
+        cpu.set_zn(v, 8)
+        return None
+
+    if op == "STA":
+        mem.write8(_effective_addr(insn, cpu), cpu.a & 0xFF)
+        return None
+
+    if op == "STX":
+        mem.write8(_effective_addr(insn, cpu), cpu.x & 0xFF)
+        return None
+
+    if op == "INC":   # implied-A (M1a 8-bit only)
+        v = (cpu.a + 1) & 0xFF
+        cpu.a = (cpu.a & 0xFF00) | v
+        cpu.set_zn(v, 8)
+        return None
+
+    if op == "DEC":
+        v = (cpu.a - 1) & 0xFF
+        cpu.a = (cpu.a & 0xFF00) | v
+        cpu.set_zn(v, 8)
+        return None
+
+    if op == "BRA":
+        return labels[insn.operand]
+    if op == "BEQ":
+        return labels[insn.operand] if cpu.flag_z else None
+    if op == "BNE":
+        return labels[insn.operand] if not cpu.flag_z else None
+    if op == "JMP":
+        return labels[insn.operand]
+
+    if op == "RTS":
+        raise _Halt
+
+    raise RuntimeError(f"unhandled opcode {op}")
+
+
+def run(cpu: "CpuState", mem: Memory, insns: list[Instruction],
+        labels: dict[str, int]) -> None:
+    """Execute *insns* starting at index 0 until an RTS unwinds."""
+    cpu.pc = 0
+    try:
+        while True:
+            insn = insns[cpu.pc]
+            new_pc = execute(insn, cpu, mem, labels)
+            cpu.pc = new_pc if new_pc is not None else cpu.pc + 1
+    except _Halt:
+        return

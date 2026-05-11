@@ -69,3 +69,139 @@ def test_memory_load_bytes_at_address() -> None:
     mem.load(0x008000, b"\xA9\x05\x8D\x00\x30")
     assert mem.read8(0x008000) == 0xA9
     assert mem.read8(0x008004) == 0x30
+
+
+def test_run_lda_imm_sets_a_and_zn() -> None:
+    from tools.refsim.cpu import CpuState, run
+    from tools.refsim.memory import Memory
+    from tools.refsim.decoder import AddrMode, Instruction
+    cpu = CpuState()
+    mem = Memory()
+    run(cpu, mem, [
+        Instruction("LDA", AddrMode.IMM, 0x05),
+        Instruction("RTS", AddrMode.IMPLIED, None),
+    ], {})
+    assert cpu.a == 0x05
+    assert cpu.flag_z is False
+    assert cpu.flag_n is False
+
+
+def test_run_lda_imm_zero_sets_z_flag() -> None:
+    from tools.refsim.cpu import CpuState, run
+    from tools.refsim.memory import Memory
+    from tools.refsim.decoder import AddrMode, Instruction
+    cpu = CpuState()
+    mem = Memory()
+    run(cpu, mem, [
+        Instruction("LDA", AddrMode.IMM, 0x00),
+        Instruction("RTS", AddrMode.IMPLIED, None),
+    ], {})
+    assert cpu.a == 0
+    assert cpu.flag_z is True
+
+
+def test_run_sta_dp_writes_memory() -> None:
+    from tools.refsim.cpu import CpuState, run
+    from tools.refsim.memory import Memory
+    from tools.refsim.decoder import AddrMode, Instruction
+    cpu = CpuState()
+    mem = Memory()
+    run(cpu, mem, [
+        Instruction("LDA", AddrMode.IMM, 0xAB),
+        Instruction("STA", AddrMode.DP,  0x42),
+        Instruction("RTS", AddrMode.IMPLIED, None),
+    ], {})
+    assert mem.read8(0x42) == 0xAB
+
+
+def test_run_sta_abs_writes_memory() -> None:
+    from tools.refsim.cpu import CpuState, run
+    from tools.refsim.memory import Memory
+    from tools.refsim.decoder import AddrMode, Instruction
+    cpu = CpuState()
+    mem = Memory()
+    run(cpu, mem, [
+        Instruction("LDA", AddrMode.IMM, 0x55),
+        Instruction("STA", AddrMode.ABS, 0x3000),
+        Instruction("RTS", AddrMode.IMPLIED, None),
+    ], {})
+    assert mem.read8(0x3000) == 0x55
+
+
+def test_run_inc_and_dec_on_a() -> None:
+    from tools.refsim.cpu import CpuState, run
+    from tools.refsim.memory import Memory
+    from tools.refsim.decoder import AddrMode, Instruction
+    cpu = CpuState()
+    mem = Memory()
+    run(cpu, mem, [
+        Instruction("LDA", AddrMode.IMM, 0x01),
+        Instruction("INC", AddrMode.IMPLIED, None),
+        Instruction("INC", AddrMode.IMPLIED, None),
+        Instruction("DEC", AddrMode.IMPLIED, None),
+        Instruction("RTS", AddrMode.IMPLIED, None),
+    ], {})
+    assert cpu.a == 0x02
+
+
+def test_run_ldx_stx_round_trip() -> None:
+    from tools.refsim.cpu import CpuState, run
+    from tools.refsim.memory import Memory
+    from tools.refsim.decoder import AddrMode, Instruction
+    cpu = CpuState()
+    mem = Memory()
+    run(cpu, mem, [
+        Instruction("LDX", AddrMode.IMM, 0x77),
+        Instruction("STX", AddrMode.DP,  0x10),
+        Instruction("RTS", AddrMode.IMPLIED, None),
+    ], {})
+    assert cpu.x == 0x77
+    assert mem.read8(0x10) == 0x77
+
+
+def test_run_bra_jumps_unconditionally() -> None:
+    from tools.refsim.cpu import CpuState, run
+    from tools.refsim.memory import Memory
+    from tools.refsim.decoder import AddrMode, Instruction
+    insns = [
+        Instruction("LDA", AddrMode.IMM, 0x01),     # 0
+        Instruction("BRA", AddrMode.LABEL, "END"),  # 1
+        Instruction("LDA", AddrMode.IMM, 0xFF),     # 2 -- should be skipped
+        Instruction("RTS", AddrMode.IMPLIED, None), # 3 -- "END" (the BRA jumps here)
+    ]
+    cpu = CpuState()
+    mem = Memory()
+    run(cpu, mem, insns, {"END": 3})
+    assert cpu.a == 0x01
+
+
+def test_run_beq_taken_when_zero() -> None:
+    from tools.refsim.cpu import CpuState, run
+    from tools.refsim.memory import Memory
+    from tools.refsim.decoder import AddrMode, Instruction
+    insns = [
+        Instruction("LDA", AddrMode.IMM, 0x00),      # sets Z=1
+        Instruction("BEQ", AddrMode.LABEL, "SKIP"),
+        Instruction("LDA", AddrMode.IMM, 0xFF),      # skipped
+        Instruction("RTS", AddrMode.IMPLIED, None),  # SKIP
+    ]
+    cpu = CpuState()
+    mem = Memory()
+    run(cpu, mem, insns, {"SKIP": 3})
+    assert cpu.a == 0x00
+
+
+def test_run_bne_not_taken_when_zero() -> None:
+    from tools.refsim.cpu import CpuState, run
+    from tools.refsim.memory import Memory
+    from tools.refsim.decoder import AddrMode, Instruction
+    insns = [
+        Instruction("LDA", AddrMode.IMM, 0x00),      # Z=1
+        Instruction("BNE", AddrMode.LABEL, "SKIP"),  # not taken
+        Instruction("LDA", AddrMode.IMM, 0xFF),
+        Instruction("RTS", AddrMode.IMPLIED, None),  # SKIP
+    ]
+    cpu = CpuState()
+    mem = Memory()
+    run(cpu, mem, insns, {"SKIP": 3})
+    assert cpu.a == 0xFF
