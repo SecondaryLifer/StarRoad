@@ -1382,6 +1382,7 @@ def emit_routines_bulk(
         "\n"
         + "".join(func_decls)
         + "void smrpg_first_generated_function(cpu816_t *cpu);\n"
+        + "smrpg_bus_t *smrpg_first_generated_bus(void);\n"
         + "\n"
         + "#endif\n"
     )
@@ -1400,11 +1401,18 @@ def emit_routines_bulk(
         "static uint8_t _smrpg_stub_ram[SMRPG_BUS_SIZE];\n"
         "static smrpg_bus_t _smrpg_stub_bus;\n"
         "static int _smrpg_stub_bus_inited = 0;\n"
-        "void smrpg_first_generated_function(cpu816_t *cpu) {\n"
+        "static void _smrpg_ensure_bus(void) {\n"
         "    if (!_smrpg_stub_bus_inited) {\n"
         "        smrpg_bus_init(&_smrpg_stub_bus, _smrpg_stub_ram);\n"
         "        _smrpg_stub_bus_inited = 1;\n"
         "    }\n"
+        "}\n"
+        "smrpg_bus_t *smrpg_first_generated_bus(void) {\n"
+        "    _smrpg_ensure_bus();\n"
+        "    return &_smrpg_stub_bus;\n"
+        "}\n"
+        "void smrpg_first_generated_function(cpu816_t *cpu) {\n"
+        "    _smrpg_ensure_bus();\n"
         f"    smrpg_{entry_label}(cpu, &_smrpg_stub_bus);\n"
         "}\n"
     )
