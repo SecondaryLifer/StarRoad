@@ -285,11 +285,11 @@ def test_emit_branches(tmp_path):
         T4:
             RTS
     """)
-    # Each branch emits a goto on the appropriate flag.
-    assert "if (!(cpu->p & 0x01)) goto L_T1" in c   # BCC
-    assert "if (cpu->p & 0x01) goto L_T2" in c       # BCS
-    assert "if (!(cpu->p & 0x80)) goto L_T3" in c    # BPL
-    assert "if (cpu->p & 0x80) goto L_T4" in c       # BMI
+    # Branches now also tick the boot fuse (M1m-fuse-branches).
+    assert "if (!(cpu->p & 0x01)) { smrpg_fuse_tick(); goto L_T1;" in c
+    assert "if (cpu->p & 0x01) { smrpg_fuse_tick(); goto L_T2;" in c
+    assert "if (!(cpu->p & 0x80)) { smrpg_fuse_tick(); goto L_T3;" in c
+    assert "if (cpu->p & 0x80) { smrpg_fuse_tick(); goto L_T4;" in c
 
 
 def test_emit_asl_a(tmp_path):
@@ -519,8 +519,8 @@ def test_emit_bvc_bvs(tmp_path):
         T2:
             RTS
     """)
-    assert "if (!(cpu->p & 0x40)) goto L_T1" in c
-    assert "if (cpu->p & 0x40) goto L_T2" in c
+    assert "if (!(cpu->p & 0x40)) { smrpg_fuse_tick(); goto L_T1;" in c
+    assert "if (cpu->p & 0x40) { smrpg_fuse_tick(); goto L_T2;" in c
 
 
 def test_emit_rti(tmp_path):

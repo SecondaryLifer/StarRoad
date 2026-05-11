@@ -38,6 +38,11 @@
 static uint8_t g_ram[SMRPG_BUS_SIZE];
 static smrpg_bus_t g_bus;
 
+/* M1m-fuse-branches: generated code calls smrpg_fuse_tick on every function
+ * entry and every branch taken. The diff harness has no fuse, so this is a
+ * no-op stub that satisfies the linker. */
+void smrpg_fuse_tick(void) { }
+
 int main(void) {
     cpu816_t cpu;
     cpu816_reset(&cpu);

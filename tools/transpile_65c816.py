@@ -289,7 +289,7 @@ def _emit_insn(insn: Instruction) -> str:
     if op == "BRA":
         if insn.mode is not AddrMode.LABEL:
             return f"    return; /* M1m stub: BRA {insn.mode.name} (no label target) */\n"
-        return f"    goto L_{insn.operand};\n"
+        return f"    smrpg_fuse_tick(); goto L_{insn.operand};\n"
     if op == "JMP" and insn.mode is AddrMode.ABS_IND_X:
         return "    return; /* M1h stub: JMP (addr,x) jump table */\n"
     if op == "JMP":
@@ -298,15 +298,15 @@ def _emit_insn(insn: Instruction) -> str:
                 "    return; /* M1m stub: JMP "
                 f"{insn.mode.name} (no static target) */\n"
             )
-        return f"    goto L_{insn.operand};\n"
+        return f"    smrpg_fuse_tick(); goto L_{insn.operand};\n"
     if op == "BEQ":
         if insn.mode is not AddrMode.LABEL:
             return f"    /* M1m stub: BEQ {insn.mode.name} (no label target) */\n"
-        return f"    if (cpu->p & 0x02) goto L_{insn.operand};\n"
+        return f"    if (cpu->p & 0x02) {{ smrpg_fuse_tick(); goto L_{insn.operand}; }}\n"
     if op == "BNE":
         if insn.mode is not AddrMode.LABEL:
             return f"    /* M1m stub: BNE {insn.mode.name} (no label target) */\n"
-        return f"    if (!(cpu->p & 0x02)) goto L_{insn.operand};\n"
+        return f"    if (!(cpu->p & 0x02)) {{ smrpg_fuse_tick(); goto L_{insn.operand}; }}\n"
     if op == "RTS":
         return f"    return;\n"
 
@@ -456,19 +456,19 @@ def _emit_insn(insn: Instruction) -> str:
     if op == "BCC":
         if insn.mode is not AddrMode.LABEL:
             return f"    /* M1m stub: BCC {insn.mode.name} (no label target) */\n"
-        return f"    if (!(cpu->p & 0x01)) goto L_{insn.operand};\n"
+        return f"    if (!(cpu->p & 0x01)) {{ smrpg_fuse_tick(); goto L_{insn.operand}; }}\n"
     if op == "BCS":
         if insn.mode is not AddrMode.LABEL:
             return f"    /* M1m stub: BCS {insn.mode.name} (no label target) */\n"
-        return f"    if (cpu->p & 0x01) goto L_{insn.operand};\n"
+        return f"    if (cpu->p & 0x01) {{ smrpg_fuse_tick(); goto L_{insn.operand}; }}\n"
     if op == "BPL":
         if insn.mode is not AddrMode.LABEL:
             return f"    /* M1m stub: BPL {insn.mode.name} (no label target) */\n"
-        return f"    if (!(cpu->p & 0x80)) goto L_{insn.operand};\n"
+        return f"    if (!(cpu->p & 0x80)) {{ smrpg_fuse_tick(); goto L_{insn.operand}; }}\n"
     if op == "BMI":
         if insn.mode is not AddrMode.LABEL:
             return f"    /* M1m stub: BMI {insn.mode.name} (no label target) */\n"
-        return f"    if (cpu->p & 0x80) goto L_{insn.operand};\n"
+        return f"    if (cpu->p & 0x80) {{ smrpg_fuse_tick(); goto L_{insn.operand}; }}\n"
 
     if op == "ASL":
         if insn.a_width == 16:
@@ -948,11 +948,11 @@ def _emit_insn(insn: Instruction) -> str:
     if op == "BVC":
         if insn.mode is not AddrMode.LABEL:
             return f"    /* M1m stub: BVC {insn.mode.name} (no label target) */\n"
-        return f"    if (!(cpu->p & 0x40)) goto L_{insn.operand};\n"
+        return f"    if (!(cpu->p & 0x40)) {{ smrpg_fuse_tick(); goto L_{insn.operand}; }}\n"
     if op == "BVS":
         if insn.mode is not AddrMode.LABEL:
             return f"    /* M1m stub: BVS {insn.mode.name} (no label target) */\n"
-        return f"    if (cpu->p & 0x40) goto L_{insn.operand};\n"
+        return f"    if (cpu->p & 0x40) {{ smrpg_fuse_tick(); goto L_{insn.operand}; }}\n"
 
     # --- M1f: interrupts ---
     if op == "RTI":
@@ -969,11 +969,11 @@ def _emit_insn(insn: Instruction) -> str:
     if op == "JML":
         if insn.mode is not AddrMode.LABEL:
             return f"    return; /* M1m stub: JML {insn.mode.name} (no label target) */\n"
-        return f"    goto L_{insn.operand};\n"
+        return f"    smrpg_fuse_tick(); goto L_{insn.operand};\n"
     if op == "BRL":
         if insn.mode is not AddrMode.LABEL:
             return f"    return; /* M1m stub: BRL {insn.mode.name} (no label target) */\n"
-        return f"    goto L_{insn.operand};\n"
+        return f"    smrpg_fuse_tick(); goto L_{insn.operand};\n"
 
     # --- M1g: block moves ---
     if op in ("MVN", "MVP"):
@@ -1149,6 +1149,7 @@ def emit_routine(asm_path: Path, label: str, out_dir: Path) -> tuple[Path, Path]
         + "".join(f"void smrpg_{t}(cpu816_t *cpu, smrpg_bus_t *mem);\n"
                   for t in sorted(call_targets))
         + "void smrpg_first_generated_function(cpu816_t *cpu);\n"
+        + "void smrpg_fuse_tick(void);\n"
         "\n"
         "#endif /* SMRPG_GENERATED_H */\n"
     )
