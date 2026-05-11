@@ -3,7 +3,9 @@ from __future__ import annotations
 
 import pytest
 
-from tools.refsim.cpu import CpuState
+from tools.refsim.cpu import CpuState, execute
+from tools.refsim.decoder import AddrMode, Instruction
+from tools.refsim.memory import Memory
 
 
 def test_cpu_state_defaults_match_m0_runtime() -> None:
@@ -435,3 +437,138 @@ def test_run_sta_dp_x_writes_indexed() -> None:
         Instruction("RTS", AddrMode.IMPLIED, None),
     ], {})
     assert mem.read8(0x40 + 0x02) == 0x77
+
+
+# --- M1d: 8-bit handlers for new opcodes ----------------------------------
+def _make_cpu(p=0x34):
+    cpu = CpuState()
+    cpu.p = p
+    return cpu
+
+
+def _exec_one(insn, cpu, mem=None, labels=None):
+    """Execute one instruction; convenience for the cumulative test style."""
+    mem = mem or Memory()
+    labels = labels or {}
+    execute(insn, cpu, mem, labels)
+    return cpu, mem
+
+
+# --- STZ ---
+def test_refsim_stz_dp_writes_zero():
+    cpu = _make_cpu()
+    mem = Memory(); mem.write8(0x10, 0xAB)
+    _exec_one(Instruction("STZ", AddrMode.DP, 0x10), cpu, mem)
+    assert mem.read8(0x10) == 0
+
+
+def test_refsim_stz_abs_writes_zero():
+    cpu = _make_cpu()
+    mem = Memory(); mem.write8(0x1234, 0xFF)
+    _exec_one(Instruction("STZ", AddrMode.ABS, 0x1234), cpu, mem)
+    assert mem.read8(0x1234) == 0
+
+
+# --- CMP / CPX / CPY (8-bit) ---
+@pytest.mark.parametrize("a,op,exp_z,exp_n,exp_c", [
+    (0x10, 0x10, True,  False, True),    # equal
+    (0x10, 0x05, False, False, True),    # a > op
+    (0x05, 0x10, False, True,  False),   # a < op (borrow → C clear, result negative)
+    (0x80, 0x01, False, False, True),   # 0x80-0x01=0x7F (N=0, bit7 of result), C set
+])
+def test_refsim_cmp_imm_sets_flags(a, op, exp_z, exp_n, exp_c):
+    cpu = _make_cpu()
+    cpu.a = a
+    _exec_one(Instruction("CMP", AddrMode.IMM, op), cpu)
+    assert cpu.flag_z is exp_z
+    assert cpu.flag_n is exp_n
+    assert cpu.flag_c is exp_c
+    assert cpu.a == a   # CMP must not modify A
+
+
+def test_refsim_cpx_imm_sets_flags():
+    cpu = _make_cpu()
+    cpu.x = 0x42
+    _exec_one(Instruction("CPX", AddrMode.IMM, 0x42), cpu)
+    assert cpu.flag_z is True and cpu.flag_c is True
+
+
+def test_refsim_cpy_imm_sets_flags():
+    cpu = _make_cpu()
+    cpu.y = 0x10
+    _exec_one(Instruction("CPY", AddrMode.IMM, 0x20), cpu)
+    assert cpu.flag_z is False and cpu.flag_c is False
+
+
+# --- CLC / SEC ---
+def test_refsim_clc_clears_carry():
+    cpu = _make_cpu(p=0x35)   # C=1
+    _exec_one(Instruction("CLC", AddrMode.IMPLIED, None), cpu)
+    assert cpu.flag_c is False
+
+
+def test_refsim_sec_sets_carry():
+    cpu = _make_cpu(p=0x34)   # C=0
+    _exec_one(Instruction("SEC", AddrMode.IMPLIED, None), cpu)
+    assert cpu.flag_c is True
+
+
+# --- BCC / BCS / BPL / BMI ---
+@pytest.mark.parametrize("opcode,p_in,should_branch", [
+    ("BCC", 0x34, True),    # C=0
+    ("BCC", 0x35, False),
+    ("BCS", 0x35, True),    # C=1
+    ("BCS", 0x34, False),
+    ("BPL", 0x34, True),    # N=0
+    ("BPL", 0xB4, False),
+    ("BMI", 0xB4, True),    # N=1
+    ("BMI", 0x34, False),
+])
+def test_refsim_new_branches(opcode, p_in, should_branch):
+    cpu = _make_cpu(p=p_in)
+    insn = Instruction(opcode, AddrMode.LABEL, "TGT")
+    new_pc = execute(insn, cpu, Memory(), {"TGT": 42})
+    if should_branch:
+        assert new_pc == 42
+    else:
+        assert new_pc is None
+
+
+# --- ASL / LSR (8-bit, accumulator) ---
+@pytest.mark.parametrize("a_in,exp_a,exp_c", [
+    (0x01, 0x02, False),
+    (0x80, 0x00, True),    # carry out, A becomes zero (also Z=1)
+    (0xFF, 0xFE, True),
+])
+def test_refsim_asl_a_8bit(a_in, exp_a, exp_c):
+    cpu = _make_cpu()
+    cpu.a = a_in
+    _exec_one(Instruction("ASL", AddrMode.IMPLIED, None), cpu)
+    assert cpu.a & 0xFF == exp_a
+    assert cpu.flag_c is exp_c
+
+
+@pytest.mark.parametrize("a_in,exp_a,exp_c", [
+    (0x02, 0x01, False),
+    (0x01, 0x00, True),    # carry out
+    (0xFF, 0x7F, True),
+])
+def test_refsim_lsr_a_8bit(a_in, exp_a, exp_c):
+    cpu = _make_cpu()
+    cpu.a = a_in
+    _exec_one(Instruction("LSR", AddrMode.IMPLIED, None), cpu)
+    assert cpu.a & 0xFF == exp_a
+    assert cpu.flag_c is exp_c
+
+
+# --- REP / SEP ---
+def test_refsim_rep_clears_status_bits():
+    cpu = _make_cpu(p=0x34)   # M=1, X=1
+    _exec_one(Instruction("REP", AddrMode.IMM, 0x30), cpu)
+    assert cpu.p & 0x30 == 0   # both M and X cleared
+
+
+def test_refsim_sep_sets_status_bits():
+    cpu = _make_cpu(p=0x04)   # nothing set besides I
+    _exec_one(Instruction("SEP", AddrMode.IMM, 0x20), cpu)
+    assert cpu.p & 0x20 == 0x20

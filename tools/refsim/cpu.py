@@ -119,6 +119,16 @@ def _sbc8(cpu: "CpuState", operand: int) -> None:
     _adc8(cpu, (operand & 0xFF) ^ 0xFF)
 
 
+def _cmp(cpu: "CpuState", lhs: int, rhs: int, width: int) -> None:
+    """Compare lhs vs rhs at *width* bits; sets N, Z, C; lhs unchanged."""
+    mask = (1 << width) - 1
+    a = lhs & mask
+    b = rhs & mask
+    diff = (a - b) & mask
+    cpu._set_flag(FLAG_C, a >= b)
+    cpu.set_zn(diff, width)
+
+
 def execute(insn: Instruction, cpu: "CpuState", mem: Memory,
             labels: dict[str, int]) -> int | None:
     """Execute *insn*. Returns a new PC if control-flow changed, else None."""
@@ -215,6 +225,79 @@ def execute(insn: Instruction, cpu: "CpuState", mem: Memory,
 
     if op == "RTS":
         raise _Halt
+
+    # --- M1d helpers (8-bit forms; 16-bit gated path comes in Task 5) ---
+    if op == "STZ":
+        mem.write8(_effective_addr(insn, cpu), 0)
+        return None
+
+    if op == "CMP":
+        v = insn.operand & 0xFF if insn.mode is AddrMode.IMM else mem.read8(_effective_addr(insn, cpu))
+        _cmp(cpu, cpu.a, v, 8)
+        return None
+    if op == "CPX":
+        v = insn.operand & 0xFF if insn.mode is AddrMode.IMM else mem.read8(_effective_addr(insn, cpu))
+        _cmp(cpu, cpu.x, v, 8)
+        return None
+    if op == "CPY":
+        v = insn.operand & 0xFF if insn.mode is AddrMode.IMM else mem.read8(_effective_addr(insn, cpu))
+        _cmp(cpu, cpu.y, v, 8)
+        return None
+
+    if op == "CLC":
+        cpu._set_flag(FLAG_C, False)
+        return None
+    if op == "SEC":
+        cpu._set_flag(FLAG_C, True)
+        return None
+
+    if op == "BCC":
+        return labels[insn.operand] if not cpu.flag_c else None
+    if op == "BCS":
+        return labels[insn.operand] if cpu.flag_c else None
+    if op == "BPL":
+        return labels[insn.operand] if not cpu.flag_n else None
+    if op == "BMI":
+        return labels[insn.operand] if cpu.flag_n else None
+
+    if op == "ASL":
+        # 8-bit only here; 16-bit branch added in Task 5.
+        if insn.mode is AddrMode.IMPLIED:
+            v = cpu.a & 0xFF
+            r = (v << 1) & 0xFF
+            cpu._set_flag(FLAG_C, bool(v & 0x80))
+            cpu.a = (cpu.a & 0xFF00) | r
+            cpu.set_zn(r, 8)
+        else:
+            ea = _effective_addr(insn, cpu)
+            v = mem.read8(ea)
+            r = (v << 1) & 0xFF
+            cpu._set_flag(FLAG_C, bool(v & 0x80))
+            mem.write8(ea, r)
+            cpu.set_zn(r, 8)
+        return None
+    if op == "LSR":
+        if insn.mode is AddrMode.IMPLIED:
+            v = cpu.a & 0xFF
+            r = v >> 1
+            cpu._set_flag(FLAG_C, bool(v & 0x01))
+            cpu.a = (cpu.a & 0xFF00) | r
+            cpu.set_zn(r, 8)
+        else:
+            ea = _effective_addr(insn, cpu)
+            v = mem.read8(ea)
+            r = v >> 1
+            cpu._set_flag(FLAG_C, bool(v & 0x01))
+            mem.write8(ea, r)
+            cpu.set_zn(r, 8)
+        return None
+
+    if op == "REP":
+        cpu.p &= ~(insn.operand & 0xFF) & 0xFF
+        return None
+    if op == "SEP":
+        cpu.p |= (insn.operand & 0xFF)
+        return None
 
     raise RuntimeError(f"unhandled opcode {op}")
 
