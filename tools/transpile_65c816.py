@@ -1335,9 +1335,22 @@ def emit_routines_bulk(
                         continue   # function calls, not goto labels
                     referenced.add(ins.operand)
             for t in sorted(referenced - set(labels_dict)):
-                body_parts.append(
-                    f"L_{t}:\n    return; /* M1m external branch target */\n"
-                )
+                # M1m fix: if `t` corresponds to another emitted function,
+                # tail-call it instead of bare-returning. JMP/JML/BRA/BRL to
+                # another routine is real control flow — `return;` would
+                # short-circuit the whole call chain (caught by on-device
+                # test where CODE_C07F90's JML CODE_C00088 was stubbed).
+                if t in all_callable and _IDENT_RE.match(t):
+                    body_parts.append(
+                        f"L_{t}:\n"
+                        f"    smrpg_{t}(cpu, mem); return;"
+                        f" /* M1m tail-call to external routine */\n"
+                    )
+                else:
+                    body_parts.append(
+                        f"L_{t}:\n    return;"
+                        f" /* M1m external branch target stub */\n"
+                    )
             body = "".join(body_parts)
         else:
             body = "    (void)cpu; (void)mem;\n"
