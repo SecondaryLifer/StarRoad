@@ -748,3 +748,42 @@ def test_emit_function_signature_uses_bus_type(tmp_path):
             RTS
     """)
     assert "smrpg_bus_t *mem" in c
+
+
+# --- M1m: bulk emitter ----------------------------------------------------
+def test_emit_routines_bulk_basic(tmp_path):
+    """Bulk emit a small routine graph."""
+    asm = tmp_path / "t.asm"
+    asm.write_text(textwrap.dedent("""
+        ENTRY:
+            .A8
+            .X8
+            JSR.w SUB1
+            JSR.w SUB2
+            RTS
+
+        SUB1:
+            .A8
+            .X8
+            LDA.b #$01
+            RTS
+
+        SUB2:
+            .A8
+            .X8
+            JSR.w SUB1
+            RTS
+    """).lstrip())
+    out = tmp_path / "out"
+    out.mkdir()
+    from tools.transpile_65c816 import emit_routines_bulk
+    c_path, h_path, stats = emit_routines_bulk(asm, "ENTRY", out)
+    body = c_path.read_text()
+    assert "void smrpg_ENTRY(" in body
+    assert "void smrpg_SUB1(" in body
+    assert "void smrpg_SUB2(" in body
+    assert stats["reachable"] == 3
+    assert stats["ok"] == 3
+    assert stats["skipped_width"] == 0
+    # Wrapper alias points at ENTRY now, not the M0 stub.
+    assert "smrpg_ENTRY(cpu, &_smrpg_stub_bus);" in body

@@ -117,7 +117,31 @@ def main(argv: list[str] | None = None) -> int:
         default=Path("source/game/generated"),
         help="Output directory for generated C files",
     )
+    parser.add_argument(
+        "--bulk",
+        type=str,
+        default=None,
+        help="Bulk-transpile mode: emit every routine reachable from the given "
+             "entry label (e.g. CODE_C07F90) into one big .c file.",
+    )
     args = parser.parse_args(argv)
+    if args.bulk:
+        try:
+            c_path, h_path, stats = emit_routines_bulk(
+                args.asm, args.bulk, args.out_dir
+            )
+        except TranspileError as e:
+            print(f"error: {e}", file=sys.stderr)
+            return 2
+        print(f"bulk transpile from {args.bulk}:")
+        print(f"  reachable:        {stats['reachable']}")
+        print(f"  emitted ok:       {stats['ok']}")
+        print(f"  width-skipped:    {stats['skipped_width']}")
+        print(f"  decode-skipped:   {stats['skipped_decode']}")
+        print(f"  externals:        {stats['external']}")
+        print(f"  wrote {c_path}")
+        print(f"  wrote {h_path}")
+        return 0
     try:
         label = parse_first_label(args.asm)
         c_path, h_path = emit_stub(label, args.out_dir)
@@ -263,14 +287,25 @@ def _emit_insn(insn: Instruction) -> str:
             + _set_zn8("cpu->a")
         )
     if op == "BRA":
+        if insn.mode is not AddrMode.LABEL:
+            return f"    return; /* M1m stub: BRA {insn.mode.name} (no label target) */\n"
         return f"    goto L_{insn.operand};\n"
     if op == "JMP" and insn.mode is AddrMode.ABS_IND_X:
         return "    return; /* M1h stub: JMP (addr,x) jump table */\n"
     if op == "JMP":
+        if insn.mode is not AddrMode.LABEL:
+            return (
+                "    return; /* M1m stub: JMP "
+                f"{insn.mode.name} (no static target) */\n"
+            )
         return f"    goto L_{insn.operand};\n"
     if op == "BEQ":
+        if insn.mode is not AddrMode.LABEL:
+            return f"    /* M1m stub: BEQ {insn.mode.name} (no label target) */\n"
         return f"    if (cpu->p & 0x02) goto L_{insn.operand};\n"
     if op == "BNE":
+        if insn.mode is not AddrMode.LABEL:
+            return f"    /* M1m stub: BNE {insn.mode.name} (no label target) */\n"
         return f"    if (!(cpu->p & 0x02)) goto L_{insn.operand};\n"
     if op == "RTS":
         return f"    return;\n"
@@ -419,12 +454,20 @@ def _emit_insn(insn: Instruction) -> str:
         return "    cpu->p |= 0x01;\n"
 
     if op == "BCC":
+        if insn.mode is not AddrMode.LABEL:
+            return f"    /* M1m stub: BCC {insn.mode.name} (no label target) */\n"
         return f"    if (!(cpu->p & 0x01)) goto L_{insn.operand};\n"
     if op == "BCS":
+        if insn.mode is not AddrMode.LABEL:
+            return f"    /* M1m stub: BCS {insn.mode.name} (no label target) */\n"
         return f"    if (cpu->p & 0x01) goto L_{insn.operand};\n"
     if op == "BPL":
+        if insn.mode is not AddrMode.LABEL:
+            return f"    /* M1m stub: BPL {insn.mode.name} (no label target) */\n"
         return f"    if (!(cpu->p & 0x80)) goto L_{insn.operand};\n"
     if op == "BMI":
+        if insn.mode is not AddrMode.LABEL:
+            return f"    /* M1m stub: BMI {insn.mode.name} (no label target) */\n"
         return f"    if (cpu->p & 0x80) goto L_{insn.operand};\n"
 
     if op == "ASL":
@@ -903,8 +946,12 @@ def _emit_insn(insn: Instruction) -> str:
 
     # --- M1f: branches ---
     if op == "BVC":
+        if insn.mode is not AddrMode.LABEL:
+            return f"    /* M1m stub: BVC {insn.mode.name} (no label target) */\n"
         return f"    if (!(cpu->p & 0x40)) goto L_{insn.operand};\n"
     if op == "BVS":
+        if insn.mode is not AddrMode.LABEL:
+            return f"    /* M1m stub: BVS {insn.mode.name} (no label target) */\n"
         return f"    if (cpu->p & 0x40) goto L_{insn.operand};\n"
 
     # --- M1f: interrupts ---
@@ -920,8 +967,12 @@ def _emit_insn(insn: Instruction) -> str:
 
     # --- M1g: long jumps ---
     if op == "JML":
+        if insn.mode is not AddrMode.LABEL:
+            return f"    return; /* M1m stub: JML {insn.mode.name} (no label target) */\n"
         return f"    goto L_{insn.operand};\n"
     if op == "BRL":
+        if insn.mode is not AddrMode.LABEL:
+            return f"    return; /* M1m stub: BRL {insn.mode.name} (no label target) */\n"
         return f"    goto L_{insn.operand};\n"
 
     # --- M1g: block moves ---
@@ -1129,6 +1180,246 @@ def emit_routine(asm_path: Path, label: str, out_dir: Path) -> tuple[Path, Path]
     h_path.write_text(h_text)
     c_path.write_text(c_text)
     return c_path, h_path
+
+
+# --- M1m: bulk emitter ----------------------------------------------------
+def emit_routines_bulk(
+    asm_path: Path,
+    entry_label: str,
+    out_dir: Path,
+    *,
+    max_routines: int = 5000,
+) -> tuple[Path, Path, dict]:
+    """Bulk-transpile every routine reachable from *entry_label*.
+
+    BFS the static call/jump graph starting at *entry_label*. Emit one big
+    `smrpg_generated.c` containing every reachable routine's translated
+    body. Width-skipped routines get the existing skip-stub. Decode-failed
+    routines get a stub body that logs at runtime.
+
+    Returns (c_path, h_path, stats) where stats is a dict with keys:
+      "reachable", "ok", "skipped_width", "skipped_decode", "external".
+
+    smrpg_first_generated_function is wired to call smrpg_<entry_label>.
+    """
+    from .refsim.decoder import DecodeError
+    from .refsim.widths import analyze as analyze_widths, UnprovableWidthsError
+
+    if not _IDENT_RE.match(entry_label):
+        raise TranspileError(
+            f"entry label {entry_label!r} is not a valid C identifier"
+        )
+
+    # First pass: BFS the call graph to discover every reachable routine.
+    visited: set[str] = set()
+    queue: list[str] = [entry_label]
+    decode_failures: dict[str, str] = {}        # label -> error message
+    width_skipped: dict[str, str] = {}          # label -> skip reason
+    external: set[str] = set()                   # labels not in this asm file
+    # JSR/JSL with a numeric operand (e.g. `JSL.l $7FF760`) -> "8386400".
+    # These never resolve to a real CODE_* routine in the disassembly, so
+    # the call site emits `smrpg_8386400(...)` and we provide a stub
+    # function with that name to satisfy the linker.
+    numeric_call_stubs: set[str] = set()
+
+    # Cache the parse output so we don't redo it in pass 2.
+    parsed: dict[str, tuple[list, dict, dict]] = {}
+
+    while queue and len(visited) < max_routines:
+        name = queue.pop(0)
+        if name in visited:
+            continue
+        visited.add(name)
+        try:
+            insns, labels_dict, entry_dict = decode_routine_with_labels(
+                asm_path, name
+            )
+        except DecodeError as e:
+            msg = str(e)
+            if "not found" in msg:
+                external.add(name)
+            else:
+                decode_failures[name] = msg
+            continue
+        parsed[name] = (insns, labels_dict, entry_dict)
+        # Try width analysis up front so emission can decide skip-vs-real.
+        try:
+            analyze_widths(insns, labels_dict, entry_dict)
+        except UnprovableWidthsError as e:
+            width_skipped[name] = str(e)
+        # Discover new call/jump targets.
+        for ins in insns:
+            # String LABEL operand: enqueue if it looks like a C identifier.
+            # In the SMRPG disassembly the relevant call/jump targets all
+            # start with CODE_ or DATA_; tests use shorter ad-hoc names
+            # like SUB1. We simply enqueue every valid-identifier label
+            # we haven't visited yet — decode_routine_with_labels will
+            # reject anything that isn't a real routine head.
+            if ins.mode is AddrMode.LABEL and isinstance(ins.operand, str):
+                target = ins.operand
+                if _IDENT_RE.match(target) and target not in visited:
+                    queue.append(target)
+            # Numeric JSR/JSL operand: the C emitter produces
+            # smrpg_<int>(...) — collect those names so we emit stubs.
+            elif (ins.opcode in ("JSR", "JSL")
+                    and isinstance(ins.operand, int)):
+                numeric_call_stubs.add(str(ins.operand))
+
+    # Second pass: emit C for everything we have parsed.
+    out_dir.mkdir(parents=True, exist_ok=True)
+    c_path = out_dir / "smrpg_generated.c"
+    h_path = out_dir / "smrpg_generated.h"
+
+    # Each emitted routine needs to know which targets are forward-declared
+    # vs which are stubs vs which are width-skipped — from a single TU these
+    # all become local function definitions, so a single declaration set
+    # suffices.
+    all_callable: set[str] = (
+        set(visited) | external | set(decode_failures.keys())
+    )
+
+    func_decls: list[str] = []
+    for name in sorted(all_callable):
+        if not _IDENT_RE.match(name):
+            continue   # skip names that aren't valid C identifiers
+        func_decls.append(
+            f"void smrpg_{name}(cpu816_t *cpu, smrpg_bus_t *mem);\n"
+        )
+    # Numeric call stubs use a suffix that's not a valid C identifier on
+    # its own (digits-only), but smrpg_<digits> is a perfectly valid C
+    # function name. The _emit_insn JSR/JSL handler emits the call site
+    # verbatim; we must define + declare the stub.
+    for name in sorted(numeric_call_stubs):
+        func_decls.append(
+            f"void smrpg_{name}(cpu816_t *cpu, smrpg_bus_t *mem);\n"
+        )
+
+    func_bodies: list[str] = []
+    for name in sorted(visited):
+        if not _IDENT_RE.match(name):
+            continue
+        fn = f"smrpg_{name}"
+        if name in width_skipped:
+            body = (
+                f"    /* M1d skip: {width_skipped[name]} */\n"
+                "    (void)cpu; (void)mem;\n"
+            )
+        elif name in decode_failures:
+            body = (
+                f"    /* M1m skip: decode error: {decode_failures[name]} */\n"
+                "    (void)cpu; (void)mem;\n"
+            )
+        elif name in parsed:
+            insns, labels_dict, _entry = parsed[name]
+            # Build the function body the same way emit_routine does.
+            pos_to_label = {idx: lbl for lbl, idx in labels_dict.items()}
+            body_parts: list[str] = []
+            for idx, ins in enumerate(insns):
+                if idx in pos_to_label:
+                    body_parts.append(f"L_{pos_to_label[idx]}:\n")
+                try:
+                    body_parts.append(_emit_insn(ins))
+                except TranspileError as e:
+                    body_parts.append(
+                        f"    /* M1m: unhandled insn: {e} */\n"
+                        "    (void)cpu; (void)mem; return;\n"
+                    )
+            # Handle external label targets within this routine — those
+            # whose label isn't in labels_dict — by emitting a sentinel
+            # `L_<name>: return;`. (For JSR/JSL we use function calls
+            # which don't need labels; for branches/JMP we use `goto`.)
+            referenced: set[str] = set()
+            for ins in insns:
+                if ins.mode is AddrMode.LABEL and isinstance(ins.operand, str):
+                    if ins.opcode in ("JSR", "JSL"):
+                        continue   # function calls, not goto labels
+                    referenced.add(ins.operand)
+            for t in sorted(referenced - set(labels_dict)):
+                body_parts.append(
+                    f"L_{t}:\n    return; /* M1m external branch target */\n"
+                )
+            body = "".join(body_parts)
+        else:
+            body = "    (void)cpu; (void)mem;\n"
+        func_bodies.append(
+            f"void {fn}(cpu816_t *cpu, smrpg_bus_t *mem) {{\n{body}}}\n\n"
+        )
+
+    # Stubs for external + decode-failure routines that are CALLED but not
+    # parsed (i.e. were never visited successfully).
+    for name in sorted(all_callable - visited):
+        if not _IDENT_RE.match(name):
+            continue
+        fn = f"smrpg_{name}"
+        body = (
+            "    /* M1m stub: external or decode failure */\n"
+            "    (void)cpu; (void)mem;\n"
+        )
+        func_bodies.append(
+            f"void {fn}(cpu816_t *cpu, smrpg_bus_t *mem) {{\n{body}}}\n\n"
+        )
+    # Stubs for numeric JSR/JSL targets (raw absolute addresses without
+    # symbolic labels in the disassembly).
+    for name in sorted(numeric_call_stubs):
+        fn = f"smrpg_{name}"
+        body = (
+            "    /* M1m stub: numeric JSR/JSL target (no symbolic label) */\n"
+            "    (void)cpu; (void)mem;\n"
+        )
+        func_bodies.append(
+            f"void {fn}(cpu816_t *cpu, smrpg_bus_t *mem) {{\n{body}}}\n\n"
+        )
+
+    h_text = (
+        "/* Auto-generated by tools/transpile_65c816.py. DO NOT EDIT. */\n"
+        "#ifndef SMRPG_GENERATED_H\n"
+        "#define SMRPG_GENERATED_H\n"
+        "\n"
+        "#include <stdint.h>\n"
+        '#include "cpu/cpu816.h"\n'
+        '#include "cpu/cpu816_bus.h"\n'
+        '#include "cpu/cpu816_widths.h"\n'
+        "\n"
+        + "".join(func_decls)
+        + "void smrpg_first_generated_function(cpu816_t *cpu);\n"
+        + "\n"
+        + "#endif\n"
+    )
+
+    c_text = (
+        "/* Auto-generated by tools/transpile_65c816.py. DO NOT EDIT. */\n"
+        '#include "smrpg_generated.h"\n'
+        "\n"
+        f"/* Source: {asm_path} (entry {entry_label}, "
+        f"{len(visited)} routines reachable) */\n"
+        "\n"
+        + "".join(func_bodies)
+        + "\n"
+        "/* Wrapper to keep source/main.c's smrpg_first_generated_function"
+        " call linking. */\n"
+        "static uint8_t _smrpg_stub_ram[SMRPG_BUS_SIZE];\n"
+        "static smrpg_bus_t _smrpg_stub_bus;\n"
+        "static int _smrpg_stub_bus_inited = 0;\n"
+        "void smrpg_first_generated_function(cpu816_t *cpu) {\n"
+        "    if (!_smrpg_stub_bus_inited) {\n"
+        "        smrpg_bus_init(&_smrpg_stub_bus, _smrpg_stub_ram);\n"
+        "        _smrpg_stub_bus_inited = 1;\n"
+        "    }\n"
+        f"    smrpg_{entry_label}(cpu, &_smrpg_stub_bus);\n"
+        "}\n"
+    )
+
+    h_path.write_text(h_text)
+    c_path.write_text(c_text)
+
+    stats = {
+        "reachable": len(visited),
+        "ok": (len(visited) - len(width_skipped) - len(decode_failures)),
+        "skipped_width": len(width_skipped),
+        "skipped_decode": len(decode_failures),
+        "external": len(external),
+    }
+    return c_path, h_path, stats
 
 
 if __name__ == "__main__":
