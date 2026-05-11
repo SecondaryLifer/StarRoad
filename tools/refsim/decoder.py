@@ -45,10 +45,21 @@ _SUPPORTED = {
     "PHA", "PLA", "PHP", "PLP",
     # M1b: arithmetic + logic
     "ADC", "SBC", "AND", "ORA", "EOR",
+    # M1d: helpers + width
+    "STZ", "CMP", "CPX", "CPY",
+    "CLC", "SEC",
+    "BCC", "BCS", "BPL", "BMI",
+    "ASL", "LSR",
+    "REP", "SEP",
 }
 
-_BRANCHES = {"BNE", "BEQ", "BRA", "JMP"}
-_IMPLIED_OPS = {"RTS", "INC", "DEC", "PHA", "PLA", "PHP", "PLP"}
+_BRANCHES = {"BNE", "BEQ", "BRA", "JMP", "BCC", "BCS", "BPL", "BMI"}
+_IMPLIED_OPS = {
+    "RTS", "INC", "DEC",
+    "PHA", "PLA", "PHP", "PLP",
+    "CLC", "SEC",
+    "ASL", "LSR",   # accumulator-implicit forms (operand = None)
+}
 
 _LABEL_RE = re.compile(r"^([A-Za-z_][A-Za-z0-9_]*)\s*:")
 # Lines like "    LDA.b #$05" or "    STA.w $3000" or "    LDA.b $07,x" or

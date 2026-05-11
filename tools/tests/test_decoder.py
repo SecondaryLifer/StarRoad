@@ -102,3 +102,72 @@ def test_decode_lda_abs_y(tmp_path: Path) -> None:
 def _decode_text(text: str):
     from tools.refsim.decoder import _decode_lines
     return _decode_lines(text.splitlines(), start_label="ENTRY")
+
+
+import textwrap
+
+from tools.refsim.decoder import decode_routine_with_labels
+
+
+def _write(tmp_path: Path, body: str) -> Path:
+    p = tmp_path / "t.asm"
+    p.write_text(textwrap.dedent(body).lstrip())
+    return p
+
+
+@pytest.mark.parametrize("mnemonic,addr_mode,operand_text,expect_mode,expect_operand", [
+    ("STZ", "DP",      "$10",       AddrMode.DP,    0x10),
+    ("STZ", "ABS",     "$1234",     AddrMode.ABS,   0x1234),
+    ("CMP", "IMM",     "#$05",      AddrMode.IMM,   0x05),
+    ("CMP", "DP",      "$20",       AddrMode.DP,    0x20),
+    ("CPX", "IMM",     "#$FF",      AddrMode.IMM,   0xFF),
+    ("CPY", "IMM",     "#$01",      AddrMode.IMM,   0x01),
+    ("ASL", "IMPLIED", "",          AddrMode.IMPLIED, None),
+    ("LSR", "IMPLIED", "",          AddrMode.IMPLIED, None),
+    ("ASL", "DP",      "$30",       AddrMode.DP,    0x30),
+    ("REP", "IMM",     "#$30",      AddrMode.IMM,   0x30),
+    ("SEP", "IMM",     "#$20",      AddrMode.IMM,   0x20),
+])
+def test_decoder_accepts_new_opcodes(tmp_path, mnemonic, addr_mode, operand_text,
+                                      expect_mode, expect_operand):
+    suffix = ""
+    if expect_mode is AddrMode.DP:    suffix = ".b "
+    elif expect_mode is AddrMode.ABS: suffix = ".w "
+    elif expect_mode is AddrMode.IMM: suffix = ".b "
+    line = f"    {mnemonic}{suffix}{operand_text}".rstrip() if operand_text else f"    {mnemonic}"
+    src = _write(tmp_path, f"""
+        ENTRY:
+        {line}
+            RTS
+    """)
+    insns, _ = decode_routine_with_labels(src, "ENTRY")
+    assert insns[0].opcode == mnemonic
+    assert insns[0].mode is expect_mode
+    assert insns[0].operand == expect_operand
+
+
+@pytest.mark.parametrize("mnemonic", ["BCC", "BCS", "BPL", "BMI"])
+def test_decoder_accepts_new_branches(tmp_path, mnemonic):
+    src = _write(tmp_path, f"""
+        ENTRY:
+            {mnemonic}.b TARGET
+        TARGET:
+            RTS
+    """)
+    insns, labels = decode_routine_with_labels(src, "ENTRY")
+    assert insns[0].opcode == mnemonic
+    assert insns[0].mode is AddrMode.LABEL
+    assert insns[0].operand == "TARGET"
+    assert labels["TARGET"] == 1
+
+
+@pytest.mark.parametrize("mnemonic", ["CLC", "SEC"])
+def test_decoder_accepts_flag_only_opcodes(tmp_path, mnemonic):
+    src = _write(tmp_path, f"""
+        ENTRY:
+            {mnemonic}
+            RTS
+    """)
+    insns, _ = decode_routine_with_labels(src, "ENTRY")
+    assert insns[0].opcode == mnemonic
+    assert insns[0].mode is AddrMode.IMPLIED
