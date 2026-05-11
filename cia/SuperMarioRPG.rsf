@@ -13,6 +13,13 @@ TitleInfo:
   Category                : Application
   UniqueId                : 0xFF330
 
+# M1p: makerom bundles romfs/ into the .cia via this RSF block. The .3dsx
+# pipeline gets romfs through the linker --romfs flag in Makefile.devkit;
+# the .cia pipeline needs an explicit RootPath here. Path is repo-relative
+# because the Makefile runs makerom from the repo root.
+RomFs:
+  RootPath: ./romfs/
+
 Option:
   UseOnSD                 : true
   FreeProductCode         : true

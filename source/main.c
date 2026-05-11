@@ -22,10 +22,41 @@
  * 16 MB is generous and fits easily on New 3DS. */
 unsigned int __stacksize__ = 16 * 1024 * 1024;
 
+#include <stdio.h>
+
 #include "bottomscreen/party_panel.h"
 #include "smrpg_generated.h"      /* from source/game/generated/ */
 #include "cpu/cpu816.h"
 #include "cpu/cpu816_bus.h"
+
+/* M1p: load the 4 MB SMRPG ROM image into the bus's flat 16 MB RAM
+ * buffer so transpiled code's now-real DATA_/CODE_ pointers actually
+ * land on game data. SMRPG uses a SA-1 hybrid mapping where the
+ * 4 MB ROM occupies banks $C0-$FF at $00:00-$FF:FF. We copy linearly:
+ * ROM byte i lands at bus->ram[0xC00000 + i]. Mirrors at $00-$3F
+ * $8000-$FFFF are deferred -- the boot's data accesses go through the
+ * label-derived $C0-$FF addresses, which is the primary path. */
+#define SMRPG_ROM_SIZE     0x400000u  /* 4 MB */
+#define SMRPG_ROM_BUS_BASE 0xC00000u
+
+static int  s_rom_loaded = 0;
+static char s_rom_err[80];
+
+static int load_rom_into_bus(smrpg_bus_t *bus, char *err_buf, size_t err_buf_sz) {
+    FILE *f = fopen("romfs:/smrpg.sfc", "rb");
+    if (!f) {
+        snprintf(err_buf, err_buf_sz, "ROM open failed (romfs:/smrpg.sfc)");
+        return -1;
+    }
+    size_t n = fread(bus->ram + SMRPG_ROM_BUS_BASE, 1, SMRPG_ROM_SIZE, f);
+    fclose(f);
+    if (n != SMRPG_ROM_SIZE) {
+        snprintf(err_buf, err_buf_sz,
+                 "ROM short read: got %zu / %u bytes", n, SMRPG_ROM_SIZE);
+        return -1;
+    }
+    return 0;
+}
 
 static C2D_TextBuf  s_splash_buf;
 static C2D_Text     s_splash_title;
@@ -412,7 +443,7 @@ static void install_io_handlers(smrpg_bus_t *bus) {
 
 static void splash_init(void) {
     s_splash_buf = C2D_TextBufNew(2048);
-    C2D_TextParse(&s_splash_title, s_splash_buf, "SMRPG 3DS port -- M1n");
+    C2D_TextParse(&s_splash_title, s_splash_buf, "SMRPG 3DS port -- M1p");
     C2D_TextOptimize(&s_splash_title);
     C2D_TextParse(&s_splash_sub, s_splash_buf,
         "Boot path transpiled. Press A to run, START to exit.");
@@ -454,7 +485,7 @@ static void refresh_io_lines(void) {
         }
     }
     C2D_TextBufClear(s_splash_buf);
-    C2D_TextParse(&s_splash_title, s_splash_buf, "SMRPG 3DS port -- M1n");
+    C2D_TextParse(&s_splash_title, s_splash_buf, "SMRPG 3DS port -- M1p");
     C2D_TextOptimize(&s_splash_title);
     C2D_TextParse(&s_splash_sub, s_splash_buf,
         "Boot path transpiled. Press A to re-run, START to exit.");
@@ -594,6 +625,10 @@ int main(int argc, char **argv) {
     (void)argc; (void)argv;
 
     gfxInitDefault();
+    /* M1p: mount the bundled romfs that the .3dsx/.cia carry. The full
+     * SMRPG ROM ships inside romfs/smrpg.sfc (staged by tools/extract_rom
+     * after SHA-256 validation), so we can fopen("romfs:/smrpg.sfc"). */
+    Result rfs_rc = romfsInit();
     C3D_Init(C3D_DEFAULT_CMDBUF_SIZE);
     /* Bumped from default 4096 to 16384 — the VRAM heatmap + CGRAM swatch
      * alone draw ~2.5k rects per frame, plus there's text and the party
@@ -611,6 +646,31 @@ int main(int argc, char **argv) {
     /* Wire IO write counters into the bus the wrapper holds. */
     install_io_handlers(smrpg_first_generated_bus());
 
+    /* M1p: pull the ROM into the bus before the user can press KEY_A.
+     * If load fails, keep running so the splash can show the error, but
+     * leave s_rom_loaded=0 so we refuse to launch the transpiled boot
+     * (it would dereference zeros and trip the fuse). */
+    if (R_FAILED(rfs_rc)) {
+        snprintf(s_rom_err, sizeof s_rom_err, "romfsInit failed: 0x%08lX",
+                 (unsigned long)rfs_rc);
+    } else if (load_rom_into_bus(smrpg_first_generated_bus(),
+                                 s_rom_err, sizeof s_rom_err) == 0) {
+        s_rom_loaded = 1;
+    }
+    /* Splash hint reflects rom load state; safe to call after splash_init. */
+    {
+        char hint[96];
+        if (s_rom_loaded) {
+            snprintf(hint, sizeof hint,
+                "ROM loaded into bus @ $C00000 (4 MB). Press A to boot.");
+        } else {
+            snprintf(hint, sizeof hint,
+                "ROM load FAILED: %s", s_rom_err);
+        }
+        C2D_TextParse(&s_splash_hint, s_splash_buf, hint);
+        C2D_TextOptimize(&s_splash_hint);
+    }
+
     cpu816_t cpu;
     cpu816_reset(&cpu);
 
@@ -619,7 +679,7 @@ int main(int argc, char **argv) {
         u32 kDown = hidKeysDown();
         s_last_kdown = kDown;
         if (kDown & KEY_START) break;
-        if (kDown & KEY_A) {
+        if ((kDown & KEY_A) && s_rom_loaded) {
             s_io_total = 0;
             s_fn_entries = 0;
             s_last_abort_was_fuse = 0;

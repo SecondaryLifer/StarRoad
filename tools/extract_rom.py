@@ -59,6 +59,26 @@ def extract_internal_header(rom: Path, out_dir: Path) -> Path:
     return out
 
 
+# M1p: the runtime needs the whole ROM in memory so transpiled code can
+# dereference the (now-real) data-table pointers the boot sets up. We
+# stage the validated user ROM into romfs so the 3DS app can mount it
+# without the ROM being baked into git.
+_ROMFS_ROM_NAME = "smrpg.sfc"
+
+
+def stage_full_rom(rom: Path, out_dir: Path) -> Path:
+    """Copy the (already-validated) user ROM into out_dir/smrpg.sfc.
+
+    Done after validate_rom so we never stage a tampered image. We copy
+    rather than symlink so the 3DS romfs builder gets a real file.
+    """
+    if not rom.is_file():
+        raise RomValidationError(f"ROM not found at {rom}")
+    out = out_dir / _ROMFS_ROM_NAME
+    out.write_bytes(rom.read_bytes())
+    return out
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument(
@@ -78,11 +98,13 @@ def main(argv: list[str] | None = None) -> int:
         validate_rom(args.rom)
         args.out.mkdir(parents=True, exist_ok=True)
         out_path = extract_internal_header(args.rom, args.out)
+        rom_path = stage_full_rom(args.rom, args.out)
     except RomValidationError as e:
         print(f"error: {e}", file=sys.stderr)
         return 2
     print(f"ROM {args.rom} validated; SHA-256 OK")
     print(f"wrote {out_path} ({out_path.stat().st_size} bytes)")
+    print(f"wrote {rom_path} ({rom_path.stat().st_size} bytes)")
     return 0
 
 
