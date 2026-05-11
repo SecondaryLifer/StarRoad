@@ -77,6 +77,27 @@ def test_decode_and_absolute(tmp_path: Path) -> None:
     assert insns[0] == Instruction("AND", AddrMode.ABS, 0x1234)
 
 
+def test_decode_lda_dp_x(tmp_path: Path) -> None:
+    src = tmp_path / "t.asm"
+    src.write_text("ENTRY:\n    LDA.b $07,x\n    RTS\n")
+    insns = decode_routine(src, "ENTRY")
+    assert insns[0] == Instruction("LDA", AddrMode.DP_X, 0x07)
+
+
+def test_decode_lda_abs_x(tmp_path: Path) -> None:
+    src = tmp_path / "t.asm"
+    src.write_text("ENTRY:\n    LDA.w $1234,x\n    RTS\n")
+    insns = decode_routine(src, "ENTRY")
+    assert insns[0] == Instruction("LDA", AddrMode.ABS_X, 0x1234)
+
+
+def test_decode_lda_abs_y(tmp_path: Path) -> None:
+    src = tmp_path / "t.asm"
+    src.write_text("ENTRY:\n    LDA.w $5678,y\n    RTS\n")
+    insns = decode_routine(src, "ENTRY")
+    assert insns[0] == Instruction("LDA", AddrMode.ABS_Y, 0x5678)
+
+
 # --- helper used by tests that don't need a temp file ---
 def _decode_text(text: str):
     from tools.refsim.decoder import _decode_lines

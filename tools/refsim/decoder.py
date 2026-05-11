@@ -21,8 +21,11 @@ class DecodeError(RuntimeError):
 class AddrMode(enum.Enum):
     IMPLIED = "implied"     # RTS, INC (no operand)
     IMM     = "immediate"   # #$nn
-    DP      = "direct"      # .b $nn        (direct page, single byte)
+    DP      = "direct"      # .b $nn        (direct page)
     ABS     = "absolute"    # .w $nnnn      (16-bit address)
+    DP_X    = "direct_x"    # .b $nn,x      (direct page + X)
+    ABS_X   = "absolute_x"  # .w $nnnn,x    (absolute + X, wraps in bank)
+    ABS_Y   = "absolute_y"  # .w $nnnn,y    (absolute + Y, wraps in bank)
     LABEL   = "label"       # branch / jump target name
 
 
@@ -48,11 +51,12 @@ _BRANCHES = {"BNE", "BEQ", "BRA", "JMP"}
 _IMPLIED_OPS = {"RTS", "INC", "DEC", "PHA", "PLA", "PHP", "PLP"}
 
 _LABEL_RE = re.compile(r"^([A-Za-z_][A-Za-z0-9_]*)\s*:")
-# Lines like "    LDA.b #$05" or "    STA.w $3000" or "    BEQ.b SKIP" or "    RTS".
+# Lines like "    LDA.b #$05" or "    STA.w $3000" or "    LDA.b $07,x" or
+# "    BEQ.b SKIP" or "    RTS".
 _INSN_RE  = re.compile(
     r"^\s+([A-Z]+)(?:\.([bwl]))?\s*"          # opcode + optional size suffix
     r"(?:(?:\#\$([0-9A-Fa-f]+))"              # #$nn  -> immediate
-    r"|(?:\$([0-9A-Fa-f]+))"                  # $nnnn -> dp or abs (disambiguated by suffix)
+    r"|(?:\$([0-9A-Fa-f]+)(?:,([xXyY]))?)"    # $nnn  with optional ",x"/",y"
     r"|([A-Za-z_][A-Za-z0-9_]*))?\s*$"        # label -> branch/jump
 )
 
@@ -129,7 +133,7 @@ def _parse_insn(line: str) -> Instruction | None:
     m = _INSN_RE.match(line)
     if not m:
         return None
-    opcode, size, imm_hex, mem_hex, label = m.groups()
+    opcode, size, imm_hex, mem_hex, idx, label = m.groups()
     if opcode not in _SUPPORTED:
         raise DecodeError(f"unsupported opcode: {opcode!r}")
 
@@ -138,13 +142,19 @@ def _parse_insn(line: str) -> Instruction | None:
     if label is not None and opcode in _BRANCHES:
         return Instruction(opcode, AddrMode.LABEL, label)
     if mem_hex is not None:
-        if size == "b":
-            return Instruction(opcode, AddrMode.DP, int(mem_hex, 16))
-        if size == "w":
-            return Instruction(opcode, AddrMode.ABS, int(mem_hex, 16))
-        # No suffix: infer by hex digits.
         v = int(mem_hex, 16)
-        return Instruction(opcode, AddrMode.DP if v < 0x100 else AddrMode.ABS, v)
+        is_dp = (size == "b") or (size is None and v < 0x100)
+        if idx is None:
+            mode = AddrMode.DP if is_dp else AddrMode.ABS
+        elif idx.lower() == "x":
+            mode = AddrMode.DP_X if is_dp else AddrMode.ABS_X
+        elif idx.lower() == "y":
+            if is_dp:
+                raise DecodeError(f"DP,Y not supported in M1c: {line!r}")
+            mode = AddrMode.ABS_Y
+        else:
+            raise DecodeError(f"unknown index register {idx!r}")
+        return Instruction(opcode, mode, v)
     if opcode in _IMPLIED_OPS:
         return Instruction(opcode, AddrMode.IMPLIED, None)
     return None
