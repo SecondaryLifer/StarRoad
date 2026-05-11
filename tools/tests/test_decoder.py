@@ -140,7 +140,7 @@ def test_decoder_accepts_new_opcodes(tmp_path, mnemonic, addr_mode, operand_text
         {line}
             RTS
     """)
-    insns, _ = decode_routine_with_labels(src, "ENTRY")
+    insns, _, _ = decode_routine_with_labels(src, "ENTRY")
     assert insns[0].opcode == mnemonic
     assert insns[0].mode is expect_mode
     assert insns[0].operand == expect_operand
@@ -154,7 +154,7 @@ def test_decoder_accepts_new_branches(tmp_path, mnemonic):
         TARGET:
             RTS
     """)
-    insns, labels = decode_routine_with_labels(src, "ENTRY")
+    insns, labels, _ = decode_routine_with_labels(src, "ENTRY")
     assert insns[0].opcode == mnemonic
     assert insns[0].mode is AddrMode.LABEL
     assert insns[0].operand == "TARGET"
@@ -168,6 +168,50 @@ def test_decoder_accepts_flag_only_opcodes(tmp_path, mnemonic):
             {mnemonic}
             RTS
     """)
-    insns, _ = decode_routine_with_labels(src, "ENTRY")
+    insns, _, _ = decode_routine_with_labels(src, "ENTRY")
     assert insns[0].opcode == mnemonic
     assert insns[0].mode is AddrMode.IMPLIED
+
+
+def test_decoder_captures_entry_a8_x8(tmp_path):
+    src = _write(tmp_path, """
+        ENTRY:
+            .A8
+            .X8
+            RTS
+    """)
+    routine = decode_routine_with_labels(src, "ENTRY")
+    # New return shape: 3-tuple (insns, labels, entry_state).
+    insns, labels, entry = routine
+    assert entry == {"a": 8, "x": 8}
+    assert insns[0].opcode == "RTS"
+
+
+def test_decoder_captures_entry_a16_x16(tmp_path):
+    src = _write(tmp_path, """
+        ENTRY:
+            .A16
+            .X16
+            RTS
+    """)
+    insns, labels, entry = decode_routine_with_labels(src, "ENTRY")
+    assert entry == {"a": 16, "x": 16}
+
+
+def test_decoder_partial_entry_returns_none_for_missing(tmp_path):
+    src = _write(tmp_path, """
+        ENTRY:
+            .A16
+            RTS
+    """)
+    insns, labels, entry = decode_routine_with_labels(src, "ENTRY")
+    assert entry == {"a": 16, "x": None}
+
+
+def test_decoder_no_entry_directives_returns_none_pair(tmp_path):
+    src = _write(tmp_path, """
+        ENTRY:
+            RTS
+    """)
+    insns, labels, entry = decode_routine_with_labels(src, "ENTRY")
+    assert entry == {"a": None, "x": None}

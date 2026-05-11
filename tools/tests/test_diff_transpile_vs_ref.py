@@ -28,7 +28,7 @@ INCLUDE_DIR = REPO_ROOT / "include"
 def _run_reference(asm_path: Path, entry: str,
                    mem_init: dict[int, int]) -> tuple[CpuState, dict[int, int]]:
     """Run the Python interpreter; return final cpu + nonzero memory cells."""
-    insns, labels = decode_routine_with_labels(asm_path, entry)
+    insns, labels, _entry = decode_routine_with_labels(asm_path, entry)
     cpu = CpuState()
     mem = Memory()
     for a, v in mem_init.items():

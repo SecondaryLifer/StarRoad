@@ -265,7 +265,7 @@ def emit_routine(asm_path: Path, label: str, out_dir: Path) -> tuple[Path, Path]
     if not _IDENT_RE.match(label):
         raise TranspileError(f"label name {label!r} is not a valid C identifier")
 
-    insns, internal_labels = decode_routine_with_labels(asm_path, label)
+    insns, internal_labels, _entry = decode_routine_with_labels(asm_path, label)
 
     # Discover branch / jump targets so we know which labels are referenced.
     referenced: set[str] = set()
