@@ -1,0 +1,137 @@
+"""End-to-end diff test: transpiled C vs Python reference interpreter.
+
+For each fixture asm:
+  1. Decode + run the Python interpreter -> final state.
+  2. Transpile to C, compile with host gcc + diff-harness runner.
+  3. Pipe the same initial state into the binary -> final state.
+  4. Compare the two states. They must match exactly.
+"""
+from __future__ import annotations
+
+import subprocess
+import textwrap
+from pathlib import Path
+
+import pytest
+
+from tools.refsim.cpu import CpuState, run
+from tools.refsim.decoder import decode_routine_with_labels
+from tools.refsim.memory import Memory
+from tools.transpile_65c816 import emit_routine
+
+
+REPO_ROOT = Path(__file__).resolve().parents[2]
+HARNESS_DIR = REPO_ROOT / "tools" / "diff_harness"
+INCLUDE_DIR = REPO_ROOT / "include"
+
+
+def _run_reference(asm_path: Path, entry: str,
+                   mem_init: dict[int, int]) -> tuple[CpuState, dict[int, int]]:
+    """Run the Python interpreter; return final cpu + nonzero memory cells."""
+    insns, labels = decode_routine_with_labels(asm_path, entry)
+    cpu = CpuState()
+    mem = Memory()
+    for a, v in mem_init.items():
+        mem.write8(a, v)
+    run(cpu, mem, insns, labels)
+    nz = {i: mem.read8(i) for i in range(0x10000) if mem.read8(i) != 0}
+    return cpu, nz
+
+
+def _run_transpiled(asm_path: Path, entry: str, tmp_path: Path,
+                    mem_init: dict[int, int]) -> tuple[dict[str, int], dict[int, int]]:
+    """Transpile + host-compile + execute; return final register dict + memory."""
+    gen_dir = tmp_path / "gen"
+    gen_dir.mkdir()
+    c_path, h_path = emit_routine(asm_path, entry, gen_dir)
+
+    bin_path = tmp_path / "runner"
+    proc = subprocess.run(
+        ["gcc", "-O0", "-Wall", "-Werror",
+         "-I", str(INCLUDE_DIR),
+         "-I", str(gen_dir),
+         "-I", str(HARNESS_DIR),
+         "-DSMRPG_ENTRY=smrpg_" + entry,
+         str(HARNESS_DIR / "runner.c"),
+         str(c_path),
+         "-o", str(bin_path)],
+        capture_output=True, text=True,
+    )
+    if proc.returncode != 0:
+        raise RuntimeError(
+            f"gcc failed: {proc.stderr}\n--- emitted C ---\n{c_path.read_text()}"
+        )
+
+    stdin_lines = ["A 0", "X 0", "Y 0", "SP 1FF", "DP 0", "DB 0", "PB 0",
+                   "P 34", "E 1"]
+    for a, v in mem_init.items():
+        stdin_lines.append(f"M {a:X} {v:X}")
+    stdin_lines.append("GO")
+    stdin = "\n".join(stdin_lines) + "\n"
+
+    proc = subprocess.run([str(bin_path)], input=stdin,
+                          capture_output=True, text=True)
+    assert proc.returncode == 0, f"runner exited {proc.returncode}: {proc.stderr}"
+
+    regs: dict[str, int] = {}
+    mem: dict[int, int] = {}
+    for line in proc.stdout.splitlines():
+        parts = line.split()
+        if not parts:
+            continue
+        if parts[0] == "M":
+            mem[int(parts[1], 16)] = int(parts[2], 16)
+        elif len(parts) == 2:
+            regs[parts[0]] = int(parts[1], 16)
+    return regs, mem
+
+
+@pytest.mark.parametrize("asm,mem_init", [
+    (
+        textwrap.dedent("""
+            ENTRY:
+                LDA.b #$05
+                STA.w $3000
+                LDX.b #$22
+                STX.b $42
+                RTS
+        """).lstrip(),
+        {},
+    ),
+    (
+        textwrap.dedent("""
+            ENTRY:
+                LDA.b #$00
+                BEQ.b SKIP
+                LDA.b #$FF
+            SKIP:
+                STA.w $1000
+                RTS
+        """).lstrip(),
+        {},
+    ),
+    (
+        textwrap.dedent("""
+            ENTRY:
+                LDA.b #$03
+                INC
+                INC
+                DEC
+                STA.b $10
+                RTS
+        """).lstrip(),
+        {},
+    ),
+])
+def test_diff_transpiled_matches_reference(tmp_path: Path,
+                                           asm: str, mem_init: dict[int, int]) -> None:
+    src = tmp_path / "t.asm"
+    src.write_text(asm)
+
+    ref_cpu, ref_mem = _run_reference(src, "ENTRY", mem_init)
+    tx_regs, tx_mem  = _run_transpiled(src, "ENTRY", tmp_path, mem_init)
+
+    assert tx_regs["A"] == ref_cpu.a, f"A diff: tx={tx_regs['A']:X} ref={ref_cpu.a:X}"
+    assert tx_regs["X"] == ref_cpu.x
+    assert tx_regs["P"] == ref_cpu.p, f"P diff: tx={tx_regs['P']:X} ref={ref_cpu.p:X}"
+    assert tx_mem == ref_mem, f"memory diff: tx={tx_mem} ref={ref_mem}"
