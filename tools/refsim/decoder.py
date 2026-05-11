@@ -55,15 +55,34 @@ _SUPPORTED = {
     "REP", "SEP",
     # M1e: subroutine calls
     "JSR", "JSL", "RTL",
+    # M1f: transfers
+    "TXA", "TAX", "TYA", "TAY", "TXS", "TSX",
+    "TCD", "TDC", "TCS", "TSC", "TXY", "TYX",
+    # M1f: misc stack
+    "PHB", "PLB", "PHD", "PLD", "PHK",
+    "PHX", "PLX", "PHY", "PLY",
+    "PEA", "PEI", "PER",
+    # M1f: bit ops
+    "BIT", "TRB", "TSB",
+    # M1f: branches
+    "BVC", "BVS",
+    # M1f: interrupts
+    "RTI",
 }
 
-_BRANCHES = {"BNE", "BEQ", "BRA", "JMP", "BCC", "BCS", "BPL", "BMI", "JSR", "JSL"}
+_BRANCHES = {"BNE", "BEQ", "BRA", "JMP", "BCC", "BCS", "BPL", "BMI", "JSR", "JSL", "BVC", "BVS", "PER"}
 _IMPLIED_OPS = {
     "RTS", "INC", "DEC",
     "PHA", "PLA", "PHP", "PLP",
     "CLC", "SEC",
     "ASL", "LSR",   # accumulator-implicit forms (operand = None)
     "RTL",   # M1e
+    # M1f
+    "TXA", "TAX", "TYA", "TAY", "TXS", "TSX",
+    "TCD", "TDC", "TCS", "TSC", "TXY", "TYX",
+    "PHB", "PLB", "PHD", "PLD", "PHK",
+    "PHX", "PLX", "PHY", "PLY",
+    "RTI",
 }
 
 _LABEL_RE = re.compile(r"^([A-Za-z_][A-Za-z0-9_]*)\s*:")

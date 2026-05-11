@@ -240,3 +240,97 @@ def test_decoder_accepts_rtl(tmp_path):
     insns, _, _ = decode_routine_with_labels(src, "ENTRY")
     assert insns[0].opcode == "RTL"
     assert insns[0].mode is AddrMode.IMPLIED
+
+
+# --- M1f -----------------------------------------------------------------
+@pytest.mark.parametrize("mnemonic", [
+    "TXA", "TAX", "TYA", "TAY", "TXS", "TSX",
+    "TCD", "TDC", "TCS", "TSC", "TXY", "TYX",
+    "PHB", "PLB", "PHD", "PLD", "PHK",
+    "PHX", "PLX", "PHY", "PLY",
+    "RTI",
+])
+def test_decoder_accepts_implied_m1f(tmp_path, mnemonic):
+    src = _write(tmp_path, f"""
+        ENTRY:
+            .A8
+            .X8
+            {mnemonic}
+            RTS
+    """)
+    insns, _, _ = decode_routine_with_labels(src, "ENTRY")
+    assert insns[0].opcode == mnemonic
+    assert insns[0].mode is AddrMode.IMPLIED
+
+
+def test_decoder_accepts_pea(tmp_path):
+    src = _write(tmp_path, """
+        ENTRY:
+            .A8
+            .X8
+            PEA.w #$1234
+            RTS
+    """)
+    insns, _, _ = decode_routine_with_labels(src, "ENTRY")
+    assert insns[0].opcode == "PEA"
+    assert insns[0].mode is AddrMode.IMM
+    assert insns[0].operand == 0x1234
+
+
+def test_decoder_accepts_pei(tmp_path):
+    src = _write(tmp_path, """
+        ENTRY:
+            .A8
+            .X8
+            PEI.b $20
+            RTS
+    """)
+    insns, _, _ = decode_routine_with_labels(src, "ENTRY")
+    assert insns[0].opcode == "PEI"
+    assert insns[0].mode is AddrMode.DP
+    assert insns[0].operand == 0x20
+
+
+@pytest.mark.parametrize("mnemonic", ["BIT", "TRB", "TSB"])
+def test_decoder_accepts_bit_ops(tmp_path, mnemonic):
+    src = _write(tmp_path, f"""
+        ENTRY:
+            .A8
+            .X8
+            {mnemonic}.b $10
+            RTS
+    """)
+    insns, _, _ = decode_routine_with_labels(src, "ENTRY")
+    assert insns[0].opcode == mnemonic
+    assert insns[0].mode is AddrMode.DP
+
+
+def test_decoder_accepts_bit_imm(tmp_path):
+    """BIT also has an immediate form."""
+    src = _write(tmp_path, """
+        ENTRY:
+            .A8
+            .X8
+            BIT.b #$80
+            RTS
+    """)
+    insns, _, _ = decode_routine_with_labels(src, "ENTRY")
+    assert insns[0].opcode == "BIT"
+    assert insns[0].mode is AddrMode.IMM
+    assert insns[0].operand == 0x80
+
+
+@pytest.mark.parametrize("mnemonic", ["BVC", "BVS"])
+def test_decoder_accepts_m1f_branches(tmp_path, mnemonic):
+    src = _write(tmp_path, f"""
+        ENTRY:
+            .A8
+            .X8
+            {mnemonic}.b TARGET
+        TARGET:
+            RTS
+    """)
+    insns, labels, _ = decode_routine_with_labels(src, "ENTRY")
+    assert insns[0].opcode == mnemonic
+    assert insns[0].mode is AddrMode.LABEL
+    assert labels["TARGET"] == 1
