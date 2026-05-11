@@ -80,9 +80,16 @@ xcompile:
 	@echo "[xcompile] $(if $(HAS_DEVKIT),host devkitPro,Docker $(DEVKIT_IMAGE))"
 	@$(DEVKIT_INVOKE)
 
+# .elf and .smdh are side-effects of the xcompile target. Declaring them
+# here makes the .cia rule's file-level prerequisites work under parallel
+# make (-j) -- otherwise makerom can be scheduled before xcompile completes.
+$(TARGET).elf $(TARGET).smdh: xcompile ;
+
 cia: $(TARGET).cia
 
-$(BANNER_PNG) $(BANNER_WAV): tools/make_banner_assets.py
+# Grouped target (&:) -- both files come from ONE invocation, so make won't
+# schedule the recipe twice under -j (would race on the same output files).
+$(BANNER_PNG) $(BANNER_WAV) &: tools/make_banner_assets.py
 	@mkdir -p $(TOPDIR)/build
 	@echo "[banner] generate placeholder PNG + WAV"
 	@$(PYTHON) tools/make_banner_assets.py \
