@@ -67,11 +67,10 @@ static inline void fuse_tick(void) {
  * IO). Limit is generous: the boot reasonably entries ~50k functions before
  * settling into the main loop. */
 static uint32_t s_fn_entries = 0;
-/* Boot is doing massive WRAM init / timing delays (~20M ticks but no
- * repeated reads means no poll-flag — it's writes + compute). Bumping
- * to 200M (≈20 seconds wall-clock) to see if the init naturally
- * completes. */
-#define BOOT_FUSE_FN_LIMIT 200000000
+/* 200M was too slow on Azahar (>1 min). 50M is roughly 5-15 sec wall-clock
+ * — enough to see if init progresses past previous cutoffs but bounded so
+ * the user isn't waiting forever on every press. */
+#define BOOT_FUSE_FN_LIMIT 50000000
 
 void smrpg_fuse_tick(void) {
     s_fn_entries++;
@@ -90,7 +89,16 @@ static uint32_t s_trace_streak = 0;
 static uint32_t s_trace_hot_addr = 0;
 static uint32_t s_trace_hot_streak = 0;
 
+/* Per-bank counters: 200M test showed no consecutive reads anywhere, so
+ * the boot might be polling multiple addresses or reading sequentially.
+ * Per-bank counters reveal which memory REGION is hot even if no single
+ * address dominates. */
+static uint32_t s_reads_per_bank[256];
+static uint32_t s_total_traced_reads = 0;
+
 void smrpg_bus_trace_read(uint32_t addr) {
+    s_total_traced_reads++;
+    s_reads_per_bank[(addr >> 16) & 0xFF]++;
     if (addr == s_trace_last_addr) {
         s_trace_streak++;
         if (s_trace_streak > s_trace_hot_streak) {
@@ -101,6 +109,19 @@ void smrpg_bus_trace_read(uint32_t addr) {
         s_trace_last_addr = addr;
         s_trace_streak = 1;
     }
+}
+
+/* Find the bank with the most reads (returns -1 if none traced yet). */
+static int hottest_bank(void) {
+    int hot = -1;
+    uint32_t hc = 0;
+    for (int i = 0; i < 256; i++) {
+        if (s_reads_per_bank[i] > hc) {
+            hc = s_reads_per_bank[i];
+            hot = i;
+        }
+    }
+    return hot;
 }
 
 static void io_log_write(smrpg_bus_t *bus, uint32_t addr, uint8_t v) {
@@ -502,15 +523,16 @@ static u32      s_last_kdown = 0;
 static void refresh_live_status(void) {
     /* Append the live state into s_status_buf without disturbing post-boot
      * fields. Use a separate buffer + text slot? Simpler: rebuild here. */
+    int hb = hottest_bank();
     snprintf(s_status_buf, sizeof s_status_buf,
-        "B:%d %s Fn:%lu IO:%lu DMA:%lu pollAddr:$%06lX x%lu",
+        "B:%d %s Fn:%lu IO:%lu reads:%lu hotBank:$%02X x%lu",
         s_boot_runs,
         s_last_abort_was_fuse ? "FUSE" : (s_boot_runs ? "OK" : "-"),
         (unsigned long)s_fn_entries,
         (unsigned long)s_io_total,
-        (unsigned long)s_dma_transfers,
-        (unsigned long)s_trace_hot_addr,
-        (unsigned long)s_trace_hot_streak);
+        (unsigned long)s_total_traced_reads,
+        hb < 0 ? 0 : (unsigned)hb,
+        hb < 0 ? 0UL : (unsigned long)s_reads_per_bank[hb]);
 }
 
 int main(int argc, char **argv) {
@@ -550,6 +572,8 @@ int main(int argc, char **argv) {
             s_trace_streak = 0;
             s_trace_hot_addr = 0;
             s_trace_hot_streak = 0;
+            s_total_traced_reads = 0;
+            memset(s_reads_per_bank, 0, sizeof s_reads_per_bank);
             s_boot_armed = 1;
             if (setjmp(s_boot_abort_jmp) == 0) {
                 cpu816_reset(&cpu);
