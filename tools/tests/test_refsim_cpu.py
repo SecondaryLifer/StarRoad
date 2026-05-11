@@ -1119,3 +1119,23 @@ def test_refsim_nop_is_noop():
     cpu = _make_cpu(); cpu.a = 0x42
     _exec_one(Instruction("NOP", AddrMode.IMPLIED, None), cpu)
     assert cpu.a == 0x42
+
+
+# --- M1j: ROR/ROL ---
+def test_refsim_ror_a_8bit_shifts_carry_in():
+    cpu = _make_cpu()
+    cpu.a = 0x80
+    cpu.p |= FLAG_C   # carry in
+    _exec_one(Instruction("ROR", AddrMode.IMPLIED, None), cpu)
+    # 0x80 >> 1 = 0x40, OR carry-in (0x80) = 0xC0; carry-out = bit 0 of 0x80 = 0
+    assert cpu.a & 0xFF == 0xC0
+    assert cpu.flag_c is False
+
+
+def test_refsim_rol_a_8bit_carries_msb():
+    cpu = _make_cpu()
+    cpu.a = 0x80
+    cpu.p &= ~FLAG_C
+    _exec_one(Instruction("ROL", AddrMode.IMPLIED, None), cpu)
+    assert cpu.a & 0xFF == 0x00
+    assert cpu.flag_c is True

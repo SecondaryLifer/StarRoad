@@ -84,6 +84,106 @@ def _substitute_register_symbols(line: str) -> str:
     return re.sub(r"!(\w+)", repl, line)
 
 
+# --- M1j: operand expression evaluator -----------------------------------
+# Handles operands like `$003050>>16`, `DATA_FFXX+$02`, `LABEL-$01`,
+# `$7E0000|$2000`. Tokens are `$hex` integers or bare labels (resolved
+# to 0 — same convention as #DATA_xxxx). Operators evaluate left-to-right
+# with no precedence — sufficient for the shapes that appear in the real
+# disassembly.
+_EXPR_TERM_RE = re.compile(r"\s*(\$[0-9A-Fa-f][0-9A-Fa-f_]*|[A-Za-z_][A-Za-z0-9_]*|[0-9]+)\s*")
+_EXPR_OP_RE   = re.compile(r"\s*(>>|<<|\+|\-|\||\&)\s*")
+
+
+def _try_eval_operand_expr(text: str) -> int | None:
+    """Evaluate operand expressions like '$003050>>16' or 'DATA_X+$02'.
+
+    Returns the integer value, or None if the text isn't a recognised
+    expression form. Bare labels resolve to 0 (placeholder, matching the
+    existing #DATA_xxxx convention from M1h).
+    """
+    syms = _get_symbols()
+    text = text.strip()
+
+    def parse_term(s: str, pos: int) -> tuple[int, int] | None:
+        m = _EXPR_TERM_RE.match(s, pos)
+        if not m:
+            return None
+        tok = m.group(1)
+        if tok.startswith("$"):
+            try:
+                return int(tok[1:].replace("_", ""), 16), m.end()
+            except ValueError:
+                return None
+        # Pure decimal (e.g. shift amount like `16`)
+        if tok.isdigit():
+            return int(tok), m.end()
+        if tok in syms:
+            return syms[tok], m.end()
+        # Unknown label — same convention as #DATA_xxxx → 0 placeholder.
+        return 0, m.end()
+
+    first = parse_term(text, 0)
+    if first is None:
+        return None
+    value, pos = first
+
+    while pos < len(text):
+        op_m = _EXPR_OP_RE.match(text, pos)
+        if not op_m:
+            return None
+        op = op_m.group(1)
+        rhs = parse_term(text, op_m.end())
+        if rhs is None:
+            return None
+        rhs_v, pos = rhs
+        if   op == "+":  value = value + rhs_v
+        elif op == "-":  value = value - rhs_v
+        elif op == ">>": value = value >> rhs_v
+        elif op == "<<": value = value << rhs_v
+        elif op == "|":  value = value | rhs_v
+        elif op == "&":  value = value & rhs_v
+        else:
+            return None
+
+    return value & 0xFFFFFF
+
+
+# Match an expression operand: a term followed by at least one operator+term.
+# Used to find expressions inside an instruction line and replace them with
+# their evaluated $hex form before the main parser runs.
+_EXPR_OPERAND_RE = re.compile(
+    r"(\$[0-9A-Fa-f][0-9A-Fa-f_]*|[A-Za-z_][A-Za-z0-9_]*)"
+    r"(?:\s*(?:>>|<<|\+|\-|\||\&)\s*"
+    r"(?:\$[0-9A-Fa-f][0-9A-Fa-f_]*|[A-Za-z_][A-Za-z0-9_]*|[0-9]+))+"
+)
+
+
+def _substitute_operand_expressions(line: str) -> str:
+    """Replace operand expressions with their evaluated $hex form.
+
+    e.g. `LDA.b #$7E2200>>16` becomes `LDA.b #$7E`.
+         `MVN $003050>>16,$7F8000>>16` becomes `MVN $00,$7F`.
+    Leaves the rest of the line unchanged. Quick-reject filter avoids
+    touching simple lines (so e.g. `MVN $7E,$00` stays untouched).
+    """
+    if not any(op in line for op in (">>", "<<", "+$", "-$", "|$", "&$")):
+        # Quick reject: no expression operators that we care about.
+        # `+`/`-` alone could appear in labels, so we only trigger on
+        # operator-followed-by-`$` patterns (the real shapes in the disasm).
+        return line
+
+    def repl(m):
+        try:
+            v = _try_eval_operand_expr(m.group(0))
+            if v is None:
+                return m.group(0)
+            return f"${v & 0xFFFFFF:X}"
+        except Exception:
+            return m.group(0)
+
+    return _EXPR_OPERAND_RE.sub(repl, line)
+
+
 class AddrMode(enum.Enum):
     IMPLIED = "implied"     # RTS, INC (no operand)
     IMM     = "immediate"   # #$nn
@@ -153,6 +253,8 @@ _SUPPORTED = {
     "INX", "INY", "DEX", "DEY",
     "SEI", "CLD", "CLI", "XCE",
     "XBA", "NOP",
+    # M1j: rotate-through-carry
+    "ROR", "ROL",
 }
 
 _BRANCHES = {"BNE", "BEQ", "BRA", "JMP", "BCC", "BCS", "BPL", "BMI",
@@ -184,6 +286,8 @@ _IMPLIED_OPS = {
     # M1h
     "INX", "INY", "DEX", "DEY",
     "SEI", "CLD", "CLI", "XCE", "XBA", "NOP",
+    # M1j
+    "ROR", "ROL",   # accumulator-implicit rotate
 }
 
 _LABEL_RE = re.compile(r"^([A-Za-z_][A-Za-z0-9_]*)\s*:")
@@ -287,6 +391,20 @@ def _decode_with_labels(
 def _parse_insn(line: str) -> Instruction | None:
     # M1h: substitute !REGISTER_* names before any other parsing.
     line = _substitute_register_symbols(line)
+    # M1j: collapse operand expressions like `$003050>>16` or `LABEL+$02`
+    # into their evaluated $hex form. Symbol substitution runs first so that
+    # `!REGISTER_FOO+$02` becomes `$2100+$02` → `$2102`.
+    line = _substitute_operand_expressions(line)
+
+    # M1j: NOP can take an unused operand (e.g. `NOP #3`). Strip it.
+    nop_m = re.match(r"^(\s+)NOP(?:\.[bwl])?\s+\#?\$?[0-9A-Fa-f]+\s*$", line)
+    if nop_m:
+        return Instruction("NOP", AddrMode.IMPLIED, None)
+
+    # M1j: DMA[$NN].FieldName assembler-struct stub.
+    insn = _try_parse_dma_struct(line)
+    if insn is not None:
+        return insn
 
     # M1h: try immediate-label form (e.g. "LDA.w #DATA_FF0248").
     insn = _try_parse_imm_label(line)
@@ -425,3 +543,26 @@ def _try_parse_m1g(line: str) -> Instruction | None:
         return Instruction(op, mode, v)
 
     return None
+
+
+# --- M1j: DMA[$NN].FieldName assembler-struct stub --------------------
+# The disassembly uses `DMA[$00].Parameters`-style accesses to address the
+# $43xN DMA channel registers. Full resolution would require a (channel,
+# field) → register table; for M1j we accept the syntax and emit operand=0.
+_DMA_STRUCT_RE = re.compile(
+    r"^\s+([A-Z]+)(?:\.([bwl]))?\s+DMA\[\$([0-9A-Fa-f]+)\]\.(\w+)\s*(?:,([xXyY]))?\s*$"
+)
+
+
+def _try_parse_dma_struct(line: str) -> Instruction | None:
+    m = _DMA_STRUCT_RE.match(line)
+    if not m:
+        return None
+    opcode, _size, _channel, _field, idx = m.groups()
+    if opcode not in _SUPPORTED:
+        raise DecodeError(f"unsupported opcode: {opcode!r}")
+    if idx is None:
+        return Instruction(opcode, AddrMode.ABS, 0)
+    if idx.lower() == "x":
+        return Instruction(opcode, AddrMode.ABS_X, 0)
+    return Instruction(opcode, AddrMode.ABS_Y, 0)

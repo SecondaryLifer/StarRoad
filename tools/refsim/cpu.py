@@ -431,6 +431,47 @@ def execute(insn: Instruction, cpu: "CpuState", mem: Memory,
             cpu.set_zn(r, w)
         return None
 
+    # --- M1j: rotate through carry ---
+    if op == "ROR":
+        w = _a_width(insn, cpu)
+        mask = (1 << w) - 1
+        sign = 1 << (w - 1)
+        c_in = sign if cpu.flag_c else 0
+        if insn.mode is AddrMode.IMPLIED:
+            v = cpu.a & mask
+            r = (v >> 1) | c_in
+            cpu._set_flag(FLAG_C, bool(v & 0x01))
+            _write_a(cpu, r, w)
+            cpu.set_zn(r, w)
+        else:
+            ea = _effective_addr(insn, cpu, mem)
+            v = _read_mem(mem, ea, w)
+            r = (v >> 1) | c_in
+            cpu._set_flag(FLAG_C, bool(v & 0x01))
+            _write_mem(mem, ea, r, w)
+            cpu.set_zn(r, w)
+        return None
+
+    if op == "ROL":
+        w = _a_width(insn, cpu)
+        mask = (1 << w) - 1
+        sign = 1 << (w - 1)
+        c_in = 1 if cpu.flag_c else 0
+        if insn.mode is AddrMode.IMPLIED:
+            v = cpu.a & mask
+            r = ((v << 1) | c_in) & mask
+            cpu._set_flag(FLAG_C, bool(v & sign))
+            _write_a(cpu, r, w)
+            cpu.set_zn(r, w)
+        else:
+            ea = _effective_addr(insn, cpu, mem)
+            v = _read_mem(mem, ea, w)
+            r = ((v << 1) | c_in) & mask
+            cpu._set_flag(FLAG_C, bool(v & sign))
+            _write_mem(mem, ea, r, w)
+            cpu.set_zn(r, w)
+        return None
+
     if op == "REP":
         cpu.p &= ~(insn.operand & 0xFF) & 0xFF
         return None

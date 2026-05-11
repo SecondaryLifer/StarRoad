@@ -523,6 +523,112 @@ def _emit_insn(insn: Instruction) -> str:
             "    }\n"
         )
 
+    # --- M1j: rotate through carry ---
+    if op == "ROR":
+        if insn.a_width == 16:
+            if insn.mode is AddrMode.IMPLIED:
+                return (
+                    "    {\n"
+                    "      uint16_t _v = cpu->a;\n"
+                    "      uint16_t _ci = (cpu->p & 0x01) ? 0x8000 : 0;\n"
+                    "      uint16_t _r = (uint16_t)((_v >> 1) | _ci);\n"
+                    "      cpu->p = (cpu->p & ~0x83)\n"
+                    "             | ((_v & 0x01) ? 0x01 : 0)\n"
+                    "             | (_r == 0 ? 0x02 : 0)\n"
+                    "             | ((_r & 0x8000) ? 0x80 : 0);\n"
+                    "      cpu->a = _r;\n"
+                    "    }\n"
+                )
+            return (
+                "    {\n"
+                f"      uint32_t _ea = {_ea(insn)};\n"
+                "      uint16_t _v = LOAD16(mem, _ea);\n"
+                "      uint16_t _ci = (cpu->p & 0x01) ? 0x8000 : 0;\n"
+                "      uint16_t _r = (uint16_t)((_v >> 1) | _ci);\n"
+                "      cpu->p = (cpu->p & ~0x83)\n"
+                "             | ((_v & 0x01) ? 0x01 : 0)\n"
+                "             | (_r == 0 ? 0x02 : 0)\n"
+                "             | ((_r & 0x8000) ? 0x80 : 0);\n"
+                "      STORE16(mem, _ea, _r);\n"
+                "    }\n"
+            )
+        if insn.mode is AddrMode.IMPLIED:
+            return (
+                "    {\n"
+                "      uint8_t _v = (uint8_t)cpu->a;\n"
+                "      uint8_t _ci = (cpu->p & 0x01) ? 0x80 : 0;\n"
+                "      uint8_t _r = (uint8_t)((_v >> 1) | _ci);\n"
+                "      cpu->p = (cpu->p & ~0x83)\n"
+                "             | ((_v & 0x01) ? 0x01 : 0)\n"
+                "             | (_r == 0 ? 0x02 : 0)\n"
+                "             | (_r & 0x80);\n"
+                "      cpu->a = (cpu->a & 0xFF00) | _r;\n"
+                "    }\n"
+            )
+        return (
+            "    {\n"
+            f"      uint16_t _ea = {_ea(insn)};\n"
+            "      uint8_t _v = mem[_ea];\n"
+            "      uint8_t _ci = (cpu->p & 0x01) ? 0x80 : 0;\n"
+            "      uint8_t _r = (uint8_t)((_v >> 1) | _ci);\n"
+            "      cpu->p = (cpu->p & ~0x83)\n"
+            "             | ((_v & 0x01) ? 0x01 : 0)\n"
+            "             | (_r == 0 ? 0x02 : 0)\n"
+            "             | (_r & 0x80);\n"
+            "      mem[_ea] = _r;\n"
+            "    }\n"
+        )
+
+    if op == "ROL":
+        if insn.a_width == 16:
+            if insn.mode is AddrMode.IMPLIED:
+                return (
+                    "    {\n"
+                    "      uint32_t _t = ((uint32_t)cpu->a << 1) | ((cpu->p & 0x01) ? 1 : 0);\n"
+                    "      cpu->p = (cpu->p & ~0x83)\n"
+                    "             | ((_t & 0x10000) ? 0x01 : 0)\n"
+                    "             | (((uint16_t)_t) == 0 ? 0x02 : 0)\n"
+                    "             | (((uint16_t)_t & 0x8000) ? 0x80 : 0);\n"
+                    "      cpu->a = (uint16_t)_t;\n"
+                    "    }\n"
+                )
+            return (
+                "    {\n"
+                f"      uint32_t _ea = {_ea(insn)};\n"
+                "      uint16_t _v = LOAD16(mem, _ea);\n"
+                "      uint32_t _t = ((uint32_t)_v << 1) | ((cpu->p & 0x01) ? 1 : 0);\n"
+                "      cpu->p = (cpu->p & ~0x83)\n"
+                "             | ((_t & 0x10000) ? 0x01 : 0)\n"
+                "             | (((uint16_t)_t) == 0 ? 0x02 : 0)\n"
+                "             | (((uint16_t)_t & 0x8000) ? 0x80 : 0);\n"
+                "      STORE16(mem, _ea, (uint16_t)_t);\n"
+                "    }\n"
+            )
+        if insn.mode is AddrMode.IMPLIED:
+            return (
+                "    {\n"
+                "      uint16_t _t = ((uint16_t)(cpu->a & 0xFF) << 1) | ((cpu->p & 0x01) ? 1 : 0);\n"
+                "      uint8_t _r = (uint8_t)_t;\n"
+                "      cpu->p = (cpu->p & ~0x83)\n"
+                "             | ((_t & 0x100) ? 0x01 : 0)\n"
+                "             | (_r == 0 ? 0x02 : 0)\n"
+                "             | (_r & 0x80);\n"
+                "      cpu->a = (cpu->a & 0xFF00) | _r;\n"
+                "    }\n"
+            )
+        return (
+            "    {\n"
+            f"      uint16_t _ea = {_ea(insn)};\n"
+            "      uint16_t _t = ((uint16_t)mem[_ea] << 1) | ((cpu->p & 0x01) ? 1 : 0);\n"
+            "      uint8_t _r = (uint8_t)_t;\n"
+            "      cpu->p = (cpu->p & ~0x83)\n"
+            "             | ((_t & 0x100) ? 0x01 : 0)\n"
+            "             | (_r == 0 ? 0x02 : 0)\n"
+            "             | (_r & 0x80);\n"
+            "      mem[_ea] = _r;\n"
+            "    }\n"
+        )
+
     if op == "REP":
         return f"    cpu->p &= ~0x{insn.operand & 0xFF:02X};\n"
     if op == "SEP":

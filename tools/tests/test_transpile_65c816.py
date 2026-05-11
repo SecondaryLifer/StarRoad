@@ -693,3 +693,27 @@ def test_emit_jmp_abs_ind_x_emits_stub(tmp_path):
             JMP.w (DATA_C08376,x)
     """)
     assert "M1h stub: JMP (addr,x) jump table" in c
+
+
+# --- M1j ---
+def test_emit_ror_a(tmp_path):
+    c = _emit(tmp_path, """
+        ENTRY:
+            .A8
+            .X8
+            ROR
+            RTS
+    """)
+    assert "uint8_t _ci = (cpu->p & 0x01) ? 0x80 : 0;" in c
+    assert "(_v >> 1) | _ci" in c
+
+
+def test_emit_rol_a(tmp_path):
+    c = _emit(tmp_path, """
+        ENTRY:
+            .A8
+            .X8
+            ROL
+            RTS
+    """)
+    assert "((uint16_t)(cpu->a & 0xFF) << 1) | ((cpu->p & 0x01) ? 1 : 0)" in c

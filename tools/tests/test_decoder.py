@@ -597,3 +597,120 @@ def test_decoder_loads_global_definitions_symbols():
     syms = _get_symbols()
     # Should have grown well beyond the 187 hardware-register entries from M1h.
     assert len(syms) > 300
+
+
+# --- M1j ---
+def test_decoder_evaluates_shift_expression(tmp_path):
+    src = _write(tmp_path, """
+        ENTRY:
+            .A8
+            .X8
+            LDA.b #$7E2200>>16
+            RTS
+    """)
+    insns, _, _ = decode_routine_with_labels(src, "ENTRY")
+    assert insns[0].opcode == "LDA"
+    assert insns[0].mode is AddrMode.IMM
+    assert insns[0].operand == 0x7E
+
+
+def test_decoder_evaluates_label_offset(tmp_path):
+    src = _write(tmp_path, """
+        ENTRY:
+            .A8
+            .X8
+            LDX.w #DATA_FDFF20+$02
+            RTS
+    """)
+    insns, _, _ = decode_routine_with_labels(src, "ENTRY")
+    assert insns[0].opcode == "LDX"
+    assert insns[0].mode is AddrMode.IMM
+    # DATA_FDFF20 is unknown -> 0; +$02 -> 2.
+    assert insns[0].operand == 2
+
+
+def test_decoder_evaluates_mvn_with_shifts(tmp_path):
+    src = _write(tmp_path, """
+        ENTRY:
+            .A8
+            .X8
+            MVN $003050>>16,$7F8000>>16
+            RTS
+    """)
+    insns, _, _ = decode_routine_with_labels(src, "ENTRY")
+    assert insns[0].opcode == "MVN"
+    assert insns[0].mode is AddrMode.BLOCK_MOVE
+    assert insns[0].operand == (0x00 << 8) | 0x7F
+
+
+def test_decoder_evaluates_label_offset_indexed(tmp_path):
+    """Label+offset inside an ABS,Y operand."""
+    src = _write(tmp_path, """
+        ENTRY:
+            .A8
+            .X8
+            LDA.w DATA_DDB000+$02,y
+            RTS
+    """)
+    insns, _, _ = decode_routine_with_labels(src, "ENTRY")
+    assert insns[0].opcode == "LDA"
+    assert insns[0].mode is AddrMode.ABS_Y
+    assert insns[0].operand == 2
+
+
+def test_decoder_simple_mvn_still_works(tmp_path):
+    """Quick-reject filter must leave plain MVN untouched."""
+    src = _write(tmp_path, """
+        ENTRY:
+            .A8
+            .X8
+            MVN $7E,$00
+            RTS
+    """)
+    insns, _, _ = decode_routine_with_labels(src, "ENTRY")
+    assert insns[0].opcode == "MVN"
+    assert insns[0].mode is AddrMode.BLOCK_MOVE
+    assert insns[0].operand == (0x7E << 8) | 0x00
+
+
+def test_decoder_accepts_nop_with_operand(tmp_path):
+    src = _write(tmp_path, """
+        ENTRY:
+            .A8
+            .X8
+            NOP #3
+            RTS
+    """)
+    insns, _, _ = decode_routine_with_labels(src, "ENTRY")
+    assert insns[0].opcode == "NOP"
+    assert insns[0].mode is AddrMode.IMPLIED
+
+
+def test_decoder_accepts_dma_struct_stub(tmp_path):
+    src = _write(tmp_path, """
+        ENTRY:
+            .A8
+            .X8
+            STA.w DMA[$00].Parameters
+            RTS
+    """)
+    insns, _, _ = decode_routine_with_labels(src, "ENTRY")
+    assert insns[0].opcode == "STA"
+    assert insns[0].mode is AddrMode.ABS
+    assert insns[0].operand == 0
+
+
+@pytest.mark.parametrize("mnemonic", ["ROR", "ROL"])
+def test_decoder_accepts_ror_rol(tmp_path, mnemonic):
+    src = _write(tmp_path, f"""
+        ENTRY:
+            .A8
+            .X8
+            {mnemonic}
+            {mnemonic}.b $10
+            RTS
+    """)
+    insns, _, _ = decode_routine_with_labels(src, "ENTRY")
+    assert insns[0].opcode == mnemonic
+    assert insns[0].mode is AddrMode.IMPLIED
+    assert insns[1].mode is AddrMode.DP
