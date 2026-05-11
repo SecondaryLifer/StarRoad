@@ -604,3 +604,92 @@ def test_emit_mvp(tmp_path):
             RTS
     """)
     assert "(cpu->x -1) & 0xFFFF" in c
+
+
+# --- M1h: transpiler emission ---
+def test_emit_ldy_imm(tmp_path):
+    c = _emit(tmp_path, """
+        ENTRY:
+            .A8
+            .X8
+            LDY.b #$10
+            RTS
+    """)
+    assert "cpu->y = (cpu->y & 0xFF00) | (0x10);" in c
+
+
+def test_emit_sty_dp(tmp_path):
+    c = _emit(tmp_path, """
+        ENTRY:
+            .A8
+            .X8
+            STY.b $20
+            RTS
+    """)
+    assert "mem[((cpu->dp + 0x20) & 0xFFFF)] = (uint8_t)cpu->y;" in c
+
+
+def test_emit_inx_dex(tmp_path):
+    c = _emit(tmp_path, """
+        ENTRY:
+            .A8
+            .X8
+            INX
+            DEX
+            INY
+            DEY
+            RTS
+    """)
+    assert "cpu->x + 1" in c
+    assert "cpu->x - 1" in c
+    assert "cpu->y + 1" in c
+    assert "cpu->y - 1" in c
+
+
+def test_emit_sei_cld_cli(tmp_path):
+    c = _emit(tmp_path, """
+        ENTRY:
+            .A8
+            .X8
+            SEI
+            CLD
+            CLI
+            RTS
+    """)
+    assert "cpu->p |= 0x04;" in c   # SEI
+    assert "cpu->p &= ~0x08;" in c  # CLD
+    assert "cpu->p &= ~0x04;" in c  # CLI
+
+
+def test_emit_xce(tmp_path):
+    c = _emit(tmp_path, """
+        ENTRY:
+            .A8
+            .X8
+            XCE
+            RTS
+    """)
+    assert "_old_c = cpu->p & 0x01;" in c
+    assert "_old_e = cpu->e;" in c
+
+
+def test_emit_xba(tmp_path):
+    c = _emit(tmp_path, """
+        ENTRY:
+            .A8
+            .X8
+            XBA
+            RTS
+    """)
+    assert "uint8_t _lo = (uint8_t)cpu->a;" in c
+    assert "((uint16_t)_lo << 8) | _hi;" in c
+
+
+def test_emit_jmp_abs_ind_x_emits_stub(tmp_path):
+    c = _emit(tmp_path, """
+        ENTRY:
+            .A8
+            .X8
+            JMP.w (DATA_C08376,x)
+    """)
+    assert "M1h stub: JMP (addr,x) jump table" in c

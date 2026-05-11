@@ -838,6 +838,84 @@ def _emit_insn(insn: Instruction) -> str:
             "    }\n"
         )
 
+    # --- M1h: Y register ---
+    if op == "LDY":
+        if insn.x_width == 16:
+            v = (f"0x{insn.operand:04X}" if insn.mode is AddrMode.IMM
+                 else f"LOAD16(mem, {_ea(insn)})")
+            return (
+                f"    cpu->y = (uint16_t)({v});\n"
+                + _set_zn16("cpu->y")
+            )
+        v = f"0x{insn.operand:02X}" if insn.mode is AddrMode.IMM else f"mem[{_ea(insn)}]"
+        return (
+            f"    cpu->y = (cpu->y & 0xFF00) | ({v});\n"
+            + _set_zn8("cpu->y")
+        )
+    if op == "STY":
+        if insn.x_width == 16:
+            return f"    STORE16(mem, {_ea(insn)}, cpu->y);\n"
+        return f"    mem[{_ea(insn)}] = (uint8_t)cpu->y;\n"
+
+    # --- M1h: index increments / decrements ---
+    if op == "INX":
+        if insn.x_width == 16:
+            return "    cpu->x = (uint16_t)((cpu->x + 1) & 0xFFFF);\n" + _set_zn16("cpu->x")
+        return (
+            "    cpu->x = (cpu->x & 0xFF00) | (((cpu->x + 1) & 0xFF));\n"
+            + _set_zn8("cpu->x")
+        )
+    if op == "INY":
+        if insn.x_width == 16:
+            return "    cpu->y = (uint16_t)((cpu->y + 1) & 0xFFFF);\n" + _set_zn16("cpu->y")
+        return (
+            "    cpu->y = (cpu->y & 0xFF00) | (((cpu->y + 1) & 0xFF));\n"
+            + _set_zn8("cpu->y")
+        )
+    if op == "DEX":
+        if insn.x_width == 16:
+            return "    cpu->x = (uint16_t)((cpu->x - 1) & 0xFFFF);\n" + _set_zn16("cpu->x")
+        return (
+            "    cpu->x = (cpu->x & 0xFF00) | (((cpu->x - 1) & 0xFF));\n"
+            + _set_zn8("cpu->x")
+        )
+    if op == "DEY":
+        if insn.x_width == 16:
+            return "    cpu->y = (uint16_t)((cpu->y - 1) & 0xFFFF);\n" + _set_zn16("cpu->y")
+        return (
+            "    cpu->y = (cpu->y & 0xFF00) | (((cpu->y - 1) & 0xFF));\n"
+            + _set_zn8("cpu->y")
+        )
+
+    # --- M1h: mode-control + misc ---
+    if op == "SEI":
+        return "    cpu->p |= 0x04;\n"
+    if op == "CLI":
+        return "    cpu->p &= ~0x04;\n"
+    if op == "CLD":
+        return "    cpu->p &= ~0x08;\n"
+    if op == "XCE":
+        return (
+            "    {\n"
+            "      uint8_t _old_c = cpu->p & 0x01;\n"
+            "      uint8_t _old_e = cpu->e;\n"
+            "      cpu->p = (cpu->p & ~0x01) | _old_e;\n"
+            "      cpu->e = _old_c;\n"
+            "    }\n"
+        )
+    if op == "XBA":
+        return (
+            "    {\n"
+            "      uint8_t _lo = (uint8_t)cpu->a;\n"
+            "      uint8_t _hi = (uint8_t)(cpu->a >> 8);\n"
+            "      cpu->a = ((uint16_t)_lo << 8) | _hi;\n"
+            "      cpu->p = (cpu->p & ~0x82) | (((uint8_t)cpu->a) == 0 ? 0x02 : 0)\n"
+            "             | ((cpu->a) & 0x80);\n"
+            "    }\n"
+        )
+    if op == "NOP":
+        return "    /* NOP */\n"
+
     raise TranspileError(f"unhandled opcode {op}")
 
 

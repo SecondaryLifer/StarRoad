@@ -114,8 +114,11 @@ def analyze(insns: list[Instruction],
 
             if op in _NO_FALLTHROUGH:
                 if op in ("JMP", "BRA", "JML", "BRL"):
-                    target = labels[ins.operand]
-                    worklist.append((target, (a, x)))
+                    # M1h: JMP (addr,x) doesn't have a static label target;
+                    # treat as plain block-terminator (no edge to enqueue).
+                    if ins.mode is AddrMode.LABEL:
+                        target = labels[ins.operand]
+                        worklist.append((target, (a, x)))
                 # End of block.
                 break
 
