@@ -14,9 +14,10 @@ from pathlib import Path
 
 import pytest
 
-from tools.refsim.cpu import CpuState, run
+from tools.refsim.cpu import CpuState, FLAG_M, FLAG_X, run
 from tools.refsim.decoder import decode_routine_with_labels
 from tools.refsim.memory import Memory
+from tools.refsim.widths import analyze as analyze_widths
 from tools.transpile_65c816 import emit_routine
 
 
@@ -28,8 +29,18 @@ INCLUDE_DIR = REPO_ROOT / "include"
 def _run_reference(asm_path: Path, entry: str,
                    mem_init: dict[int, int]) -> tuple[CpuState, dict[int, int]]:
     """Run the Python interpreter; return final cpu + nonzero memory cells."""
-    insns, labels, _entry = decode_routine_with_labels(asm_path, entry)
+    insns, labels, entry_widths = decode_routine_with_labels(asm_path, entry)
+    # Tag instructions with proven (a_width, x_width) just like the transpiler
+    # does -- otherwise refsim falls back to live P[M]/P[X], which is wrong
+    # for any routine entering with .A16/.X16 since CpuState's default P=0x34.
+    analyze_widths(insns, labels, entry_widths)
     cpu = CpuState()
+    # Mirror the routine-head widths into P so the C runner (which reads the
+    # same initial P over stdin) and refsim agree on starting flag state.
+    if entry_widths.get("a") == 16:
+        cpu.p &= ~FLAG_M & 0xFF
+    if entry_widths.get("x") == 16:
+        cpu.p &= ~FLAG_X & 0xFF
     mem = Memory()
     for a, v in mem_init.items():
         mem.write8(a, v)
@@ -62,8 +73,17 @@ def _run_transpiled(asm_path: Path, entry: str, tmp_path: Path,
             f"gcc failed: {proc.stderr}\n--- emitted C ---\n{c_path.read_text()}"
         )
 
+    # Initial P must reflect the routine's .A?/.X? entry directives so the C
+    # runtime's flag-dependent helpers see the same starting state as refsim.
+    _, _, entry_widths = decode_routine_with_labels(asm_path, entry)
+    p0 = 0x34
+    if entry_widths.get("a") == 16:
+        p0 &= ~FLAG_M & 0xFF
+    if entry_widths.get("x") == 16:
+        p0 &= ~FLAG_X & 0xFF
+
     stdin_lines = ["A 0", "X 0", "Y 0", "SP 1FF", "DP 0", "DB 0", "PB 0",
-                   "P 34", "E 1"]
+                   f"P {p0:X}", "E 1"]
     for a, v in mem_init.items():
         stdin_lines.append(f"M {a:X} {v:X}")
     stdin_lines.append("GO")
@@ -242,6 +262,170 @@ def _run_transpiled(asm_path: Path, entry: str, tmp_path: Path,
                 RTS
         """).lstrip(),
         {0x09: 0x21},   # pre-state at $07 + X(=2) = $09; expect 0x31 after
+    ),
+
+    # --- M1d 16-bit cases ---
+
+    # 16-bit LDA immediate + 16-bit STA to abs (writes 2 bytes).
+    (
+        textwrap.dedent("""
+            ENTRY:
+                .A16
+                .X16
+                LDA.w #$1234
+                STA.w $2000
+                RTS
+        """).lstrip(),
+        {},
+    ),
+
+    # 16-bit ADC carries from low to high byte.
+    (
+        textwrap.dedent("""
+            ENTRY:
+                .A16
+                .X16
+                CLC
+                LDA.w #$00FF
+                ADC.w #$0001
+                STA.w $2000
+                RTS
+        """).lstrip(),
+        {},
+    ),
+
+    # 16-bit ADC overflows to carry; V also set on signed overflow.
+    (
+        textwrap.dedent("""
+            ENTRY:
+                .A16
+                .X16
+                CLC
+                LDA.w #$7FFF
+                ADC.w #$0001
+                STA.w $2000
+                RTS
+        """).lstrip(),
+        {},
+    ),
+
+    # 16-bit AND masks both bytes.
+    (
+        textwrap.dedent("""
+            ENTRY:
+                .A16
+                .X16
+                LDA.w #$F0F0
+                AND.w #$0FFF
+                STA.w $2000
+                RTS
+        """).lstrip(),
+        {},
+    ),
+
+    # 16-bit ASL accumulator: carry from MSB.
+    (
+        textwrap.dedent("""
+            ENTRY:
+                .A16
+                .X16
+                LDA.w #$8000
+                ASL
+                STA.w $2000
+                RTS
+        """).lstrip(),
+        {},
+    ),
+
+    # 16-bit STZ writes two zero bytes (preseed shows them being cleared).
+    (
+        textwrap.dedent("""
+            ENTRY:
+                .A16
+                .X16
+                STZ.w $2000
+                RTS
+        """).lstrip(),
+        {0x2000: 0xAB, 0x2001: 0xCD},
+    ),
+
+    # 16-bit CMP equality + BCS taken.
+    (
+        textwrap.dedent("""
+            ENTRY:
+                .A16
+                .X16
+                LDA.w #$1234
+                CMP.w #$1234
+                BCS.b TAKEN
+                LDA.w #$DEAD
+            TAKEN:
+                STA.w $2000
+                RTS
+        """).lstrip(),
+        {},
+    ),
+
+    # 16-bit PHA / PLA round-trip.
+    (
+        textwrap.dedent("""
+            ENTRY:
+                .A16
+                .X16
+                LDA.w #$CAFE
+                PHA
+                LDA.w #$0000
+                PLA
+                STA.w $2000
+                RTS
+        """).lstrip(),
+        {},
+    ),
+
+    # 16-bit DP,X with 16-bit X scale (X=0x0100 reaches past page 0).
+    (
+        textwrap.dedent("""
+            ENTRY:
+                .A16
+                .X16
+                LDX.w #$0100
+                LDA.b $02,x
+                STA.w $2000
+                RTS
+        """).lstrip(),
+        {0x0102: 0x42, 0x0103: 0x00},
+    ),
+
+    # Mid-routine SEP flips A to 8-bit; both halves must compute correctly.
+    (
+        textwrap.dedent("""
+            ENTRY:
+                .A16
+                .X16
+                LDA.w #$1234
+                STA.w $2000
+                SEP.b #$20
+                LDA.b #$AA
+                STA.b $30
+                RTS
+        """).lstrip(),
+        {},
+    ),
+
+    # Mid-routine REP flips A to 16-bit.
+    (
+        textwrap.dedent("""
+            ENTRY:
+                .A8
+                .X8
+                LDA.b #$11
+                STA.b $30
+                REP.b #$20
+                LDA.w #$BEEF
+                STA.w $2000
+                RTS
+        """).lstrip(),
+        {},
     ),
 ])
 def test_diff_transpiled_matches_reference(tmp_path: Path,
