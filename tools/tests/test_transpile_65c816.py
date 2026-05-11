@@ -327,3 +327,20 @@ def test_emit_inc_a_16bit():
     ins = Instruction("INC", AddrMode.IMPLIED, None, a_width=16)
     c = _emit_insn(ins)
     assert "0xFFFF" in c
+
+
+def test_emit_routine_without_directives_emits_stub(tmp_path, capsys):
+    src = tmp_path / "t.asm"
+    src.write_text(textwrap.dedent("""
+        ENTRY:
+            LDA.b #$05
+            RTS
+    """).lstrip())
+    out = tmp_path / "out"
+    out.mkdir()
+    c_path, h_path = emit_routine(src, "ENTRY", out)
+    c_text = c_path.read_text()
+    assert "0x05" not in c_text
+    assert "smrpg_ENTRY" in c_text
+    captured = capsys.readouterr()
+    assert "ENTRY" in (captured.err + captured.out)
