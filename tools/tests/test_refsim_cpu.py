@@ -344,3 +344,37 @@ def test_run_adc_with_d_flag_set_raises() -> None:
             Instruction("ADC", AddrMode.IMM, 0x03),
             Instruction("RTS", AddrMode.IMPLIED, None),
         ], {})
+
+
+# --- M1b: logic -----------------------------------------------------------
+def test_run_and_clears_bits() -> None:
+    from tools.refsim.decoder import AddrMode, Instruction
+    cpu = _run_one([
+        Instruction("LDA", AddrMode.IMM, 0xFF),
+        Instruction("AND", AddrMode.IMM, 0x0F),
+        Instruction("RTS", AddrMode.IMPLIED, None),
+    ])
+    assert cpu.a == 0x0F
+    assert cpu.flag_z is False
+    assert cpu.flag_n is False
+
+
+def test_run_ora_sets_bits() -> None:
+    from tools.refsim.decoder import AddrMode, Instruction
+    cpu = _run_one([
+        Instruction("LDA", AddrMode.IMM, 0x10),
+        Instruction("ORA", AddrMode.IMM, 0x80),
+        Instruction("RTS", AddrMode.IMPLIED, None),
+    ])
+    assert cpu.a == 0x90
+    assert cpu.flag_n is True
+
+
+def test_run_eor_inverts_with_ff() -> None:
+    from tools.refsim.decoder import AddrMode, Instruction
+    cpu = _run_one([
+        Instruction("LDA", AddrMode.IMM, 0xAA),
+        Instruction("EOR", AddrMode.IMM, 0xFF),
+        Instruction("RTS", AddrMode.IMPLIED, None),
+    ])
+    assert cpu.a == 0x55

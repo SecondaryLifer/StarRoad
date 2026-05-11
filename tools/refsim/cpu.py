@@ -172,6 +172,24 @@ def execute(insn: Instruction, cpu: "CpuState", mem: Memory,
         v = insn.operand & 0xFF if insn.mode is AddrMode.IMM else mem.read8(_effective_addr(insn, cpu))
         _sbc8(cpu, v)
         return None
+    if op == "AND":
+        v = insn.operand & 0xFF if insn.mode is AddrMode.IMM else mem.read8(_effective_addr(insn, cpu))
+        r = (cpu.a & 0xFF) & v
+        cpu.a = (cpu.a & 0xFF00) | r
+        cpu.set_zn(r, 8)
+        return None
+    if op == "ORA":
+        v = insn.operand & 0xFF if insn.mode is AddrMode.IMM else mem.read8(_effective_addr(insn, cpu))
+        r = (cpu.a & 0xFF) | v
+        cpu.a = (cpu.a & 0xFF00) | r
+        cpu.set_zn(r, 8)
+        return None
+    if op == "EOR":
+        v = insn.operand & 0xFF if insn.mode is AddrMode.IMM else mem.read8(_effective_addr(insn, cpu))
+        r = (cpu.a & 0xFF) ^ v
+        cpu.a = (cpu.a & 0xFF00) | r
+        cpu.set_zn(r, 8)
+        return None
 
     if op == "PHA":
         _push8(cpu, mem, cpu.a & 0xFF)
