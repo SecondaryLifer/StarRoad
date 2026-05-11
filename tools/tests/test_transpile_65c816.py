@@ -658,6 +658,38 @@ def test_m1r_8bit_ldx_zeros_x_high_byte(tmp_path):
     assert "cpu->x = (uint16_t)(0x05);" in c
 
 
+def test_m1u_dec_dp_decrements_memory_not_a(tmp_path):
+    """M1u: `DEC.b $26` decrements the memory byte at DP $26, NOT the
+    accumulator. The decompressor's CODE_C0FAA1 inner loop depends on
+    this — pre-M1u it spun forever because A kept changing in the loop
+    body while DP $26 was never touched."""
+    c = _emit(tmp_path, """
+        ENTRY:
+            .A8
+            .X8
+            DEC.b $26
+            RTS
+    """)
+    assert "cpu->dp + 0x26" in c
+    assert "smrpg_bus_write8" in c
+    # Make sure we are NOT writing the modified value back to cpu->a.
+    assert "cpu->a = (cpu->a & 0xFF00) | (((cpu->a - 1)" not in c
+
+
+def test_m1u_inc_abs_increments_memory(tmp_path):
+    c = _emit(tmp_path, """
+        ENTRY:
+            .A8
+            .X8
+            INC.w $1234
+            RTS
+    """)
+    # Read-modify-store at (DBR << 16 | $1234).
+    assert "smrpg_bus_read8" in c
+    assert "smrpg_bus_write8" in c
+    assert "0x1234" in c
+
+
 def test_emit_inx_dex(tmp_path):
     c = _emit(tmp_path, """
         ENTRY:

@@ -269,25 +269,39 @@ def _emit_insn(insn: Instruction, dispatch_tables: dict | None = None) -> str:
         if insn.x_width == 16:
             return f"    STORE16(mem, {_ea(insn)}, cpu->x);\n"
         return f"    smrpg_bus_write8(mem, {_ea(insn)}, (uint8_t)cpu->x);\n"
-    if op == "INC":
+    # M1u: INC/DEC handle both implied-A and memory-target forms.
+    # `INC.b $26` / `DEC.b $26` / `INC.w $1234` / `INC.b $20,x` etc. were
+    # silently transpiled as `INC A` / `DEC A` (accumulator), which made
+    # the decompressor's CODE_C0FAA1 inner loop loop forever because the
+    # loop counter at DP $26 was never actually decremented.
+    if op in ("INC", "DEC"):
+        sign = "+" if op == "INC" else "-"
+        if insn.mode is AddrMode.IMPLIED:
+            if insn.a_width == 16:
+                return (
+                    f"    cpu->a = (uint16_t)((cpu->a {sign} 1) & 0xFFFF);\n"
+                    + _set_zn16("cpu->a")
+                )
+            return (
+                f"    cpu->a = (cpu->a & 0xFF00) | (((cpu->a {sign} 1) & 0xFF));\n"
+                + _set_zn8("cpu->a")
+            )
+        ea = _ea(insn)
         if insn.a_width == 16:
             return (
-                "    cpu->a = (uint16_t)((cpu->a + 1) & 0xFFFF);\n"
-                + _set_zn16("cpu->a")
+                f"    {{\n"
+                f"      uint16_t _v = (uint16_t)(LOAD16(mem, {ea}) {sign} 1);\n"
+                f"      STORE16(mem, {ea}, _v);\n"
+                f"      cpu->p = (cpu->p & ~0x82) | (_v == 0 ? 0x02 : 0)\n"
+                f"             | ((_v & 0x8000) ? 0x80 : 0);\n"
+                f"    }}\n"
             )
         return (
-            f"    cpu->a = (cpu->a & 0xFF00) | (((cpu->a + 1) & 0xFF));\n"
-            + _set_zn8("cpu->a")
-        )
-    if op == "DEC":
-        if insn.a_width == 16:
-            return (
-                "    cpu->a = (uint16_t)((cpu->a - 1) & 0xFFFF);\n"
-                + _set_zn16("cpu->a")
-            )
-        return (
-            f"    cpu->a = (cpu->a & 0xFF00) | (((cpu->a - 1) & 0xFF));\n"
-            + _set_zn8("cpu->a")
+            f"    {{\n"
+            f"      uint8_t _v = (uint8_t)(smrpg_bus_read8(mem, {ea}) {sign} 1);\n"
+            f"      smrpg_bus_write8(mem, {ea}, _v);\n"
+            f"      cpu->p = (cpu->p & ~0x82) | (_v == 0 ? 0x02 : 0) | (_v & 0x80);\n"
+            f"    }}\n"
         )
     if op == "BRA":
         if insn.mode is not AddrMode.LABEL:
