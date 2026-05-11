@@ -334,3 +334,103 @@ def test_decoder_accepts_m1f_branches(tmp_path, mnemonic):
     assert insns[0].opcode == mnemonic
     assert insns[0].mode is AddrMode.LABEL
     assert labels["TARGET"] == 1
+
+
+# --- M1g: indirect / long addressing + JML/BRL + block moves ---
+@pytest.mark.parametrize("syntax,expected_mode", [
+    ("LDA.b ($20)",      AddrMode.DP_IND),
+    ("LDA.b ($20),y",    AddrMode.DP_IND_Y),
+    ("LDA.b ($20,x)",    AddrMode.DP_X_IND),
+    ("LDA.b [$20]",      AddrMode.DP_IND_LONG),
+    ("LDA.b [$20],y",    AddrMode.DP_IND_LONG_Y),
+])
+def test_decoder_accepts_m1g_indirect_modes(tmp_path, syntax, expected_mode):
+    src = _write(tmp_path, f"""
+        ENTRY:
+            .A8
+            .X8
+            {syntax}
+            RTS
+    """)
+    insns, _, _ = decode_routine_with_labels(src, "ENTRY")
+    assert insns[0].opcode == "LDA"
+    assert insns[0].mode is expected_mode
+    assert insns[0].operand == 0x20
+
+
+def test_decoder_accepts_abs_long(tmp_path):
+    src = _write(tmp_path, """
+        ENTRY:
+            .A8
+            .X8
+            LDA.l $C12345
+            RTS
+    """)
+    insns, _, _ = decode_routine_with_labels(src, "ENTRY")
+    assert insns[0].mode is AddrMode.ABS_LONG
+    assert insns[0].operand == 0xC12345
+
+
+def test_decoder_accepts_abs_long_x(tmp_path):
+    src = _write(tmp_path, """
+        ENTRY:
+            .A8
+            .X8
+            LDA.l $C12345,x
+            RTS
+    """)
+    insns, _, _ = decode_routine_with_labels(src, "ENTRY")
+    assert insns[0].mode is AddrMode.ABS_LONG_X
+
+
+def test_decoder_accepts_jml_label(tmp_path):
+    src = _write(tmp_path, """
+        ENTRY:
+            .A8
+            .X8
+            JML.l FAR_TARGET
+    """)
+    insns, _, _ = decode_routine_with_labels(src, "ENTRY")
+    assert insns[0].opcode == "JML"
+    assert insns[0].mode is AddrMode.LABEL
+    assert insns[0].operand == "FAR_TARGET"
+
+
+def test_decoder_rejects_jml_numeric(tmp_path):
+    src = _write(tmp_path, """
+        ENTRY:
+            .A8
+            .X8
+            JML.l $C12345
+    """)
+    with pytest.raises(DecodeError, match="JML"):
+        decode_routine_with_labels(src, "ENTRY")
+
+
+def test_decoder_accepts_brl_label(tmp_path):
+    src = _write(tmp_path, """
+        ENTRY:
+            .A8
+            .X8
+            BRL.b FAR_TARGET
+        FAR_TARGET:
+            RTS
+    """)
+    insns, _, _ = decode_routine_with_labels(src, "ENTRY")
+    assert insns[0].opcode == "BRL"
+    assert insns[0].mode is AddrMode.LABEL
+
+
+def test_decoder_accepts_block_move(tmp_path):
+    src = _write(tmp_path, """
+        ENTRY:
+            .A8
+            .X8
+            MVN $7E,$00
+            RTS
+    """)
+    insns, _, _ = decode_routine_with_labels(src, "ENTRY")
+    assert insns[0].opcode == "MVN"
+    assert insns[0].mode is AddrMode.BLOCK_MOVE
+    # Operand packs (src_bank << 8) | dst_bank.
+    assert insns[0].operand == (0x7E << 8) | 0x00

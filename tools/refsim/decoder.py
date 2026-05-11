@@ -27,6 +27,15 @@ class AddrMode(enum.Enum):
     ABS_X   = "absolute_x"  # .w $nnnn,x    (absolute + X, wraps in bank)
     ABS_Y   = "absolute_y"  # .w $nnnn,y    (absolute + Y, wraps in bank)
     LABEL   = "label"       # branch / jump target name
+    # M1g additions:
+    DP_IND        = "direct_indirect"        # (dp)      -- 16-bit ptr at DP
+    DP_IND_Y      = "direct_indirect_y"      # (dp),y    -- ptr + Y
+    DP_X_IND      = "direct_x_indirect"      # (dp,x)    -- DP + X is a ptr
+    DP_IND_LONG   = "direct_indirect_long"   # [dp]      -- 24-bit ptr at DP
+    DP_IND_LONG_Y = "direct_indirect_long_y" # [dp],y    -- 24-bit ptr + Y
+    ABS_LONG      = "absolute_long"          # $nnnnnn
+    ABS_LONG_X    = "absolute_long_x"        # $nnnnnn,x
+    BLOCK_MOVE    = "block_move"             # MVN/MVP   -- two bank bytes
 
 
 @dataclass
@@ -68,9 +77,14 @@ _SUPPORTED = {
     "BVC", "BVS",
     # M1f: interrupts
     "RTI",
+    # M1g: long jumps + block moves
+    "JML", "BRL",
+    "MVN", "MVP",
 }
 
-_BRANCHES = {"BNE", "BEQ", "BRA", "JMP", "BCC", "BCS", "BPL", "BMI", "JSR", "JSL", "BVC", "BVS", "PER"}
+_BRANCHES = {"BNE", "BEQ", "BRA", "JMP", "BCC", "BCS", "BPL", "BMI",
+             "JSR", "JSL", "BVC", "BVS", "PER",
+             "JML", "BRL"}   # M1g
 _IMPLIED_OPS = {
     "RTS", "INC", "DEC",
     "PHA", "PLA", "PHP", "PLP",
@@ -179,6 +193,11 @@ def _decode_with_labels(
 
 
 def _parse_insn(line: str) -> Instruction | None:
+    # First try the new M1g complex forms (they don't fit _INSN_RE cleanly).
+    insn = _try_parse_m1g(line)
+    if insn is not None:
+        return insn
+
     m = _INSN_RE.match(line)
     if not m:
         return None
@@ -206,4 +225,70 @@ def _parse_insn(line: str) -> Instruction | None:
         return Instruction(opcode, mode, v)
     if opcode in _IMPLIED_OPS:
         return Instruction(opcode, AddrMode.IMPLIED, None)
+    return None
+
+
+# --- M1g: complex addressing forms not handled by _INSN_RE ---
+_INDIRECT_RE = re.compile(
+    r"^\s+([A-Z]+)(?:\.([bwl]))?\s+\((\$)([0-9A-Fa-f]+)(,[xX])?\)(,[yY])?\s*$"
+)
+_INDIRECT_LONG_RE = re.compile(
+    r"^\s+([A-Z]+)(?:\.([bwl]))?\s+\[(\$)([0-9A-Fa-f]+)\](,[yY])?\s*$"
+)
+_LONG_MEM_RE = re.compile(
+    r"^\s+([A-Z]+)\.l\s+\$([0-9A-Fa-f]+)(,[xX])?\s*$"
+)
+_BLOCK_MOVE_RE = re.compile(
+    r"^\s+(MVN|MVP)\s+\$([0-9A-Fa-f]+),\$([0-9A-Fa-f]+)\s*$"
+)
+
+
+def _try_parse_m1g(line: str) -> Instruction | None:
+    m = _BLOCK_MOVE_RE.match(line)
+    if m:
+        op, src_hex, dst_hex = m.groups()
+        return Instruction(
+            op,
+            AddrMode.BLOCK_MOVE,
+            ((int(src_hex, 16) & 0xFF) << 8) | (int(dst_hex, 16) & 0xFF),
+        )
+
+    m = _INDIRECT_LONG_RE.match(line)
+    if m:
+        op, _size, _dollar, hex_, idx_y = m.groups()
+        if op not in _SUPPORTED:
+            raise DecodeError(f"unsupported opcode: {op!r}")
+        v = int(hex_, 16)
+        mode = AddrMode.DP_IND_LONG_Y if idx_y else AddrMode.DP_IND_LONG
+        return Instruction(op, mode, v)
+
+    m = _INDIRECT_RE.match(line)
+    if m:
+        op, _size, _dollar, hex_, idx_x, idx_y = m.groups()
+        if op not in _SUPPORTED:
+            raise DecodeError(f"unsupported opcode: {op!r}")
+        v = int(hex_, 16)
+        if idx_x and idx_y:
+            raise DecodeError(f"bad addressing mode: {line!r}")
+        if idx_x:
+            mode = AddrMode.DP_X_IND
+        elif idx_y:
+            mode = AddrMode.DP_IND_Y
+        else:
+            mode = AddrMode.DP_IND
+        return Instruction(op, mode, v)
+
+    m = _LONG_MEM_RE.match(line)
+    if m:
+        op, hex_, idx_x = m.groups()
+        if op not in _SUPPORTED:
+            raise DecodeError(f"unsupported opcode: {op!r}")
+        if op == "JML":
+            raise DecodeError(
+                f"JML.l with numeric operand not supported; use a label: {line!r}"
+            )
+        v = int(hex_, 16)
+        mode = AddrMode.ABS_LONG_X if idx_x else AddrMode.ABS_LONG
+        return Instruction(op, mode, v)
+
     return None
