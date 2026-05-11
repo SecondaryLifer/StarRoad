@@ -217,6 +217,11 @@ static void io_cgram_data_write(smrpg_bus_t *bus, uint32_t addr, uint8_t v) {
 static uint8_t  s_dma_regs[8][0x10];
 static uint32_t s_dma_transfers = 0;
 static uint32_t s_dma_bytes = 0;
+/* Record the B-bus destination ($21XX low byte) of the LAST DMA transfer
+ * so we know whether boot DMAs were targeting VRAM ($18-$19), CGRAM ($22),
+ * or something else. */
+static uint8_t  s_last_dma_b_target = 0xFF;
+static uint32_t s_last_dma_count = 0;
 
 static void io_dma_chan_write(smrpg_bus_t *bus, uint32_t addr, uint8_t v) {
     (void)bus;
@@ -279,6 +284,8 @@ static void io_mdmaen_write(smrpg_bus_t *bus, uint32_t addr, uint8_t v) {
         s_dma_regs[ch][5] = 0;
         s_dma_regs[ch][6] = 0;
         s_dma_transfers++;
+        s_last_dma_b_target = bbase;
+        s_last_dma_count = count;
     }
 }
 
@@ -431,14 +438,15 @@ static void refresh_live_status(void) {
     /* Append the live state into s_status_buf without disturbing post-boot
      * fields. Use a separate buffer + text slot? Simpler: rebuild here. */
     snprintf(s_status_buf, sizeof s_status_buf,
-        "F:%lu K:%08lX  Boots:%d %s Fn:%lu IO:%lu DMA:%lu",
+        "F:%lu B:%d %s Fn:%lu IO:%lu DMA:%lu lastDMA:$21%02X x%lu",
         (unsigned long)s_frame,
-        (unsigned long)s_last_kdown,
         s_boot_runs,
         s_last_abort_was_fuse ? "FUSE" : (s_boot_runs ? "OK" : "-"),
         (unsigned long)s_fn_entries,
         (unsigned long)s_io_total,
-        (unsigned long)s_dma_transfers);
+        (unsigned long)s_dma_transfers,
+        s_last_dma_b_target,
+        (unsigned long)s_last_dma_count);
 }
 
 int main(int argc, char **argv) {
