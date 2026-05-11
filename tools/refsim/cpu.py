@@ -133,6 +133,10 @@ def _effective_addr(insn: Instruction, cpu: "CpuState", mem: Memory) -> int:
     if insn.mode is AddrMode.DP_IND_LONG_Y:
         ptr = (cpu.dp + insn.operand) & 0xFFFF
         return (_read24(mem, ptr) + y_off) & 0xFFFFFF
+    if insn.mode is AddrMode.ABS_IND_X:
+        # Pointer at (operand + X) within bank 0; read 16-bit pointer.
+        ptr = (insn.operand + x_off) & 0xFFFF
+        return _read16(mem, ptr)
     raise RuntimeError(f"effective addr undefined for {insn}")
 
 
@@ -295,6 +299,11 @@ def execute(insn: Instruction, cpu: "CpuState", mem: Memory,
         return labels[insn.operand] if cpu.flag_z else None
     if op == "BNE":
         return labels[insn.operand] if not cpu.flag_z else None
+    if op == "JMP" and insn.mode is AddrMode.ABS_IND_X:
+        # Look up indexed pointer in mem; jump there. For the refsim, only
+        # internal labels are reachable, so this is mostly a stub --
+        # treat as a no-op end-of-block (next insn will run).
+        return None
     if op == "JMP":
         return labels[insn.operand]
 

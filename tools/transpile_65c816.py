@@ -264,6 +264,8 @@ def _emit_insn(insn: Instruction) -> str:
         )
     if op == "BRA":
         return f"    goto L_{insn.operand};\n"
+    if op == "JMP" and insn.mode is AddrMode.ABS_IND_X:
+        return "    return; /* M1h stub: JMP (addr,x) jump table */\n"
     if op == "JMP":
         return f"    goto L_{insn.operand};\n"
     if op == "BEQ":

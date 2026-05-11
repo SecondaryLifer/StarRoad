@@ -18,6 +18,63 @@ class DecodeError(RuntimeError):
     pass
 
 
+# --- M1h: hardware-register symbol table ---------------------------------
+def _load_register_symbols() -> dict[str, int]:
+    """Parse !REGISTER_* equates from the disassembly into a symbol table.
+
+    Looks at SNES.asm and SA1.asm under
+    third_party/disassembly/Global/HardwareRegisters/. Format per line:
+        !REGISTER_Name = $00XXXX
+    Returns dict mapping name (without the leading '!') to int.
+    Returns empty dict if the disassembly submodule isn't present.
+    """
+    repo_root = Path(__file__).resolve().parents[2]
+    hw_dir = repo_root / "third_party" / "disassembly" / "Global" / "HardwareRegisters"
+    table: dict[str, int] = {}
+    if not hw_dir.is_dir():
+        return table
+    eq_re = re.compile(r"^!(REGISTER_\w+)\s*=\s*\$([0-9A-Fa-f]+)\s*$")
+    for asm in ("SNES.asm", "SA1.asm"):
+        p = hw_dir / asm
+        if not p.is_file():
+            continue
+        for raw in p.read_text(encoding="utf-8", errors="replace").splitlines():
+            line = raw.split(";", 1)[0].strip()
+            m = eq_re.match(line)
+            if m:
+                table[m.group(1)] = int(m.group(2), 16)
+    return table
+
+
+# Populated lazily on first use to avoid import-time cost in test harnesses
+# that construct fake routines without touching the disassembly.
+_REGISTER_SYMBOLS: dict[str, int] | None = None
+
+
+def _get_register_symbols() -> dict[str, int]:
+    global _REGISTER_SYMBOLS
+    if _REGISTER_SYMBOLS is None:
+        _REGISTER_SYMBOLS = _load_register_symbols()
+    return _REGISTER_SYMBOLS
+
+
+def _substitute_register_symbols(line: str) -> str:
+    """Replace !REGISTER_xxxxx with its equated $hex value, if known.
+
+    Truncates to the low 16 bits so that ``STA.w !REGISTER_X`` becomes
+    ``STA.w $XXXX``; the data-bank register supplies the bank at runtime.
+    """
+    syms = _get_register_symbols()
+    if not syms or "!REGISTER_" not in line:
+        return line
+    def repl(m):
+        name = m.group(1)
+        if name in syms:
+            return f"${syms[name] & 0xFFFF:04X}"
+        return m.group(0)   # leave unknown !REGISTER_ alone
+    return re.sub(r"!(REGISTER_\w+)", repl, line)
+
+
 class AddrMode(enum.Enum):
     IMPLIED = "implied"     # RTS, INC (no operand)
     IMM     = "immediate"   # #$nn
@@ -36,6 +93,8 @@ class AddrMode(enum.Enum):
     ABS_LONG      = "absolute_long"          # $nnnnnn
     ABS_LONG_X    = "absolute_long_x"        # $nnnnnn,x
     BLOCK_MOVE    = "block_move"             # MVN/MVP   -- two bank bytes
+    # M1h: indexed indirect for jump tables
+    ABS_IND_X     = "absolute_indexed_indirect"   # JMP (addr,x)
 
 
 @dataclass
@@ -201,6 +260,14 @@ def _decode_with_labels(
 
 
 def _parse_insn(line: str) -> Instruction | None:
+    # M1h: substitute !REGISTER_* names before any other parsing.
+    line = _substitute_register_symbols(line)
+
+    # M1h: try immediate-label form (e.g. "LDA.w #DATA_FF0248").
+    insn = _try_parse_imm_label(line)
+    if insn is not None:
+        return insn
+
     # First try the new M1g complex forms (they don't fit _INSN_RE cleanly).
     insn = _try_parse_m1g(line)
     if insn is not None:
@@ -236,6 +303,31 @@ def _parse_insn(line: str) -> Instruction | None:
     return None
 
 
+# --- M1h: immediate-label form (e.g. "LDA.w #DATA_FF0248") -------------
+_IMM_LABEL_RE = re.compile(
+    r"^\s+([A-Z]+)(?:\.([bwl]))?\s+\#([A-Za-z_][A-Za-z0-9_]*)\s*$"
+)
+
+
+def _try_parse_imm_label(line: str) -> Instruction | None:
+    m = _IMM_LABEL_RE.match(line)
+    if not m:
+        return None
+    opcode, _size, _label = m.groups()
+    if opcode not in _SUPPORTED:
+        raise DecodeError(f"unsupported opcode: {opcode!r}")
+    # Resolve to 0 -- real address resolution requires org-directive parsing
+    # across the whole disassembly, which is deferred. Routines that depend
+    # on this immediate's actual value won't work correctly, but they parse.
+    return Instruction(opcode, AddrMode.IMM, 0)
+
+
+# --- M1h: JMP (addr,x) absolute-indexed-indirect ----------------------
+_JMP_ABS_IND_X_RE = re.compile(
+    r"^\s+(JMP)(?:\.([bwl]))?\s+\(\$?([0-9A-Fa-f]+|[A-Za-z_][A-Za-z0-9_]*),[xX]\)\s*$"
+)
+
+
 # --- M1g: complex addressing forms not handled by _INSN_RE ---
 _INDIRECT_RE = re.compile(
     r"^\s+([A-Z]+)(?:\.([bwl]))?\s+\((\$)([0-9A-Fa-f]+)(,[xX])?\)(,[yY])?\s*$"
@@ -252,6 +344,14 @@ _BLOCK_MOVE_RE = re.compile(
 
 
 def _try_parse_m1g(line: str) -> Instruction | None:
+    # M1h: JMP (addr,x) -- numeric or label form.
+    m = _JMP_ABS_IND_X_RE.match(line)
+    if m:
+        op, _size, target = m.groups()
+        if all(c in "0123456789ABCDEFabcdef" for c in target):
+            return Instruction(op, AddrMode.ABS_IND_X, int(target, 16))
+        return Instruction(op, AddrMode.ABS_IND_X, 0)   # label form, defer
+
     m = _BLOCK_MOVE_RE.match(line)
     if m:
         op, src_hex, dst_hex = m.groups()

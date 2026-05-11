@@ -96,14 +96,16 @@ def test_widths_branch_join_conflicting_raises(tmp_path):
         analyze(insns, labels, entry)
 
 
-def test_widths_missing_directive_raises(tmp_path):
+def test_widths_no_directive_defaults_to_8bit(tmp_path):
+    """M1h: no directive at all => default to (M=1, X=1) = 8-bit."""
     insns, labels, entry = _decode(tmp_path, """
         ENTRY:
             LDA.b #$05
             RTS
     """)
-    with pytest.raises(UnprovableWidthsError, match="entry"):
-        analyze(insns, labels, entry)
+    analyze(insns, labels, entry)
+    assert insns[0].a_width == 8
+    assert insns[0].x_width == 8
 
 
 def test_widths_partial_directive_raises(tmp_path):
@@ -113,7 +115,7 @@ def test_widths_partial_directive_raises(tmp_path):
             LDA.b #$05
             RTS
     """)
-    with pytest.raises(UnprovableWidthsError, match="entry"):
+    with pytest.raises(UnprovableWidthsError, match="partial"):
         analyze(insns, labels, entry)
 
 

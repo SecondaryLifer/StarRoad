@@ -434,3 +434,86 @@ def test_decoder_accepts_block_move(tmp_path):
     assert insns[0].mode is AddrMode.BLOCK_MOVE
     # Operand packs (src_bank << 8) | dst_bank.
     assert insns[0].operand == (0x7E << 8) | 0x00
+
+
+# --- M1h: parser maturity ---
+def test_decoder_resolves_register_symbols(tmp_path):
+    src = _write(tmp_path, """
+        ENTRY:
+            .A8
+            .X8
+            STA.w !REGISTER_ScreenDisplayRegister
+            RTS
+    """)
+    insns, _, _ = decode_routine_with_labels(src, "ENTRY")
+    # !REGISTER_ScreenDisplayRegister equates to $002100; we keep the low 16 bits.
+    assert insns[0].opcode == "STA"
+    assert insns[0].mode is AddrMode.ABS
+    assert insns[0].operand == 0x2100
+
+
+def test_decoder_resolves_register_symbol_with_x_index(tmp_path):
+    src = _write(tmp_path, """
+        ENTRY:
+            .A8
+            .X8
+            STA.w !REGISTER_OAMDataWritePort,x
+            RTS
+    """)
+    insns, _, _ = decode_routine_with_labels(src, "ENTRY")
+    assert insns[0].mode is AddrMode.ABS_X
+
+
+def test_decoder_accepts_imm_label(tmp_path):
+    src = _write(tmp_path, """
+        ENTRY:
+            .A8
+            .X8
+            LDA.w #DATA_FF0248
+            RTS
+    """)
+    insns, _, _ = decode_routine_with_labels(src, "ENTRY")
+    assert insns[0].opcode == "LDA"
+    assert insns[0].mode is AddrMode.IMM
+    assert insns[0].operand == 0   # placeholder until real address resolution
+
+
+def test_decoder_accepts_imm_register_label(tmp_path):
+    src = _write(tmp_path, """
+        ENTRY:
+            .A8
+            .X8
+            LDX.w #!REGISTER_OAMDataWritePort
+            RTS
+    """)
+    insns, _, _ = decode_routine_with_labels(src, "ENTRY")
+    # After symbol substitution this becomes #$2104 (the OAMDataWritePort low 16).
+    assert insns[0].opcode == "LDX"
+    assert insns[0].mode is AddrMode.IMM
+    assert insns[0].operand == 0x2104
+
+
+def test_decoder_accepts_jmp_abs_indirect_x_numeric(tmp_path):
+    src = _write(tmp_path, """
+        ENTRY:
+            .A8
+            .X8
+            JMP.w ($1234,x)
+    """)
+    insns, _, _ = decode_routine_with_labels(src, "ENTRY")
+    assert insns[0].opcode == "JMP"
+    assert insns[0].mode is AddrMode.ABS_IND_X
+    assert insns[0].operand == 0x1234
+
+
+def test_decoder_accepts_jmp_abs_indirect_x_label(tmp_path):
+    src = _write(tmp_path, """
+        ENTRY:
+            .A8
+            .X8
+            JMP.w (DATA_C08376,x)
+    """)
+    insns, _, _ = decode_routine_with_labels(src, "ENTRY")
+    assert insns[0].opcode == "JMP"
+    assert insns[0].mode is AddrMode.ABS_IND_X
+    assert insns[0].operand == 0   # placeholder

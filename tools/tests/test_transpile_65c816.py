@@ -341,7 +341,8 @@ def test_emit_inc_a_16bit():
     assert "0xFFFF" in c
 
 
-def test_emit_routine_without_directives_emits_stub(tmp_path, capsys):
+def test_emit_routine_without_directives_defaults_to_8bit(tmp_path):
+    """M1h: routines without .A?/.X? now default to 8-bit and transpile."""
     src = tmp_path / "t.asm"
     src.write_text(textwrap.dedent("""
         ENTRY:
@@ -350,12 +351,30 @@ def test_emit_routine_without_directives_emits_stub(tmp_path, capsys):
     """).lstrip())
     out = tmp_path / "out"
     out.mkdir()
-    c_path, h_path = emit_routine(src, "ENTRY", out)
+    c_path, _h_path = emit_routine(src, "ENTRY", out)
     c_text = c_path.read_text()
-    assert "0x05" not in c_text
+    # Routine emits real code at 8-bit width, not a skip-stub.
+    assert "0x05" in c_text
     assert "smrpg_ENTRY" in c_text
+    assert "M1d skip" not in c_text
+
+
+def test_emit_partial_directive_still_skipped(tmp_path, capsys):
+    """M1h: only one of .A?/.X? present => still raises => skip-stub emitted."""
+    src = tmp_path / "t.asm"
+    src.write_text(textwrap.dedent("""
+        ENTRY:
+            .A8
+            LDA.b #$05
+            RTS
+    """).lstrip())
+    out = tmp_path / "out"
+    out.mkdir()
+    c_path, _h_path = emit_routine(src, "ENTRY", out)
+    c_text = c_path.read_text()
+    assert "M1d skip" in c_text
     captured = capsys.readouterr()
-    assert "ENTRY" in (captured.err + captured.out)
+    assert "partial" in (captured.err + captured.out)
 
 
 def test_emit_jsr_emits_function_call(tmp_path):

@@ -36,9 +36,15 @@ def analyze(insns: list[Instruction],
     paths arrive with different widths.
     """
     a0, x0 = entry.get("a"), entry.get("x")
-    if a0 is None or x0 is None:
+    if a0 is None and x0 is None:
+        # M1h: no directive at all -- assume 8-bit (matches emulation-mode
+        # default at boot). Real boot routines in the disassembly almost
+        # never carry directives, so this fallback unblocks them.
+        a0, x0 = 8, 8
+    elif a0 is None or x0 is None:
         raise UnprovableWidthsError(
-            f"missing entry width directive (got a={a0}, x={x0})"
+            f"partial entry width directive (got a={a0}, x={x0}); "
+            f"specify both .A?/.X? or neither"
         )
 
     # Reverse-index labels by instruction index for join detection.
