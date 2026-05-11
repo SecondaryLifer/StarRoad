@@ -427,6 +427,37 @@ def _run_transpiled(asm_path: Path, entry: str, tmp_path: Path,
         """).lstrip(),
         {},
     ),
+
+    # Real M1d routine: CODE_C12DBB from Routine_Macros_SMRPG.asm (line 42461).
+    # Initialises a block of state vars: SEP to 8-bit-A, STZ several bytes,
+    # store $11 to one var, STZ a few more, then REP to 16-bit-A and STA
+    # 16-bit $00FF to two ABS cells. Exercises both halves of the dataflow
+    # analyzer's split (8-bit half, then 16-bit half) on a real routine.
+    # Entry mode: A and X never read before the SEP/REP, so the routine is
+    # well-defined regardless; we tag .A16 .X16 to match the calling
+    # convention implied by the trailing REP #$30.
+    (
+        textwrap.dedent("""
+            ENTRY:
+                .A16
+                .X16
+                SEP.b #$20
+                STZ.w $0B13
+                STZ.w $0B14
+                STZ.w $0B1A
+                LDA.b #$11
+                STA.w $0B1C
+                STZ.w $0B1D
+                STZ.w $0B1E
+                STZ.w $0B21
+                REP.b #$30
+                LDA.w #$00FF
+                STA.w $0B16
+                STA.w $0B18
+                RTS
+        """).lstrip(),
+        {},
+    ),
 ])
 def test_diff_transpiled_matches_reference(tmp_path: Path,
                                            asm: str, mem_init: dict[int, int]) -> None:
