@@ -136,6 +136,95 @@ static void io_cgram_data_write(smrpg_bus_t *bus, uint32_t addr, uint8_t v) {
     }
 }
 
+/* M2d: General-purpose DMA channels.
+ *   $4300 + N*0x10 + 0 = DMAPN  (params: dir, B-bus mode, mode bits 1-0)
+ *   $4300 + N*0x10 + 1 = BBADN  (B-bus dest = $21XX low byte)
+ *   $4300 + N*0x10 + 2 = A1TLN  (A-bus src lo)
+ *   $4300 + N*0x10 + 3 = A1THN  (A-bus src hi)
+ *   $4300 + N*0x10 + 4 = A1BN   (A-bus src bank)
+ *   $4300 + N*0x10 + 5 = DASLN  (count lo)
+ *   $4300 + N*0x10 + 6 = DASHN  (count hi)
+ * $420B (MDMAEN): write — bit N triggers channel N. Count=0 means 64KB.
+ *
+ * Transfer modes (bits 1-0 of DMAPN):
+ *   0: 1 byte  to 1 reg  (B+0)
+ *   1: 2 bytes to 2 regs (B+0, B+1)
+ *   2: 2 bytes to 1 reg  (B+0, B+0)
+ *   3: 4 bytes to 2 regs (B+0, B+0, B+1, B+1)
+ *   4: 4 bytes to 4 regs (B+0..B+3)
+ *
+ * Bit 4 of DMAPN: 1 = fixed A-bus address; 0 = increment.
+ * Bit 3 of DMAPN: 1 = decrement increment; 0 = increment (normal).
+ * Bit 7: direction. 1 = B→A (PPU reads), 0 = A→B (the common case).
+ */
+static uint8_t  s_dma_regs[8][0x10];
+static uint32_t s_dma_transfers = 0;
+static uint32_t s_dma_bytes = 0;
+
+static void io_dma_chan_write(smrpg_bus_t *bus, uint32_t addr, uint8_t v) {
+    (void)bus;
+    uint32_t off = (addr & 0xFFFF) - 0x4300;
+    uint32_t ch = (off >> 4) & 0x07;
+    uint32_t reg = off & 0x0F;
+    s_dma_regs[ch][reg] = v;
+}
+
+/* MDMAEN trigger: for each set bit in v, run that channel. */
+static void io_mdmaen_write(smrpg_bus_t *bus, uint32_t addr, uint8_t v) {
+    (void)addr;
+    for (int ch = 0; ch < 8; ch++) {
+        if (!(v & (1 << ch))) continue;
+        uint8_t  param  = s_dma_regs[ch][0];
+        uint8_t  bbase  = s_dma_regs[ch][1];     /* $21XX low byte */
+        uint16_t a_off  = (uint16_t)s_dma_regs[ch][2] |
+                          ((uint16_t)s_dma_regs[ch][3] << 8);
+        uint8_t  a_bank = s_dma_regs[ch][4];
+        uint32_t count  = (uint32_t)s_dma_regs[ch][5] |
+                          ((uint32_t)s_dma_regs[ch][6] << 8);
+        if (count == 0) count = 0x10000;
+        uint8_t mode = param & 0x07;
+        uint8_t fixed = param & 0x08;        /* B side mode oddities; ignore for now */
+        uint8_t a_dir = (param & 0x10) ? 0 : ((param & 0x08) ? -1 : 1);
+        /* Re-derive A direction cleanly: bit 3=decrement, bit 4=fixed. */
+        a_dir = (param & 0x10) ? 0 : ((param & 0x08) ? (uint8_t)-1 : 1);
+        (void)fixed;
+
+        /* The per-mode B-offset pattern: which $21XX register each byte goes to. */
+        static const uint8_t b_off[8][4] = {
+            {0,0,0,0}, {0,1,0,1}, {0,0,0,0}, {0,0,1,1},
+            {0,1,2,3}, {0,1,0,1}, {0,0,0,0}, {0,0,1,1},
+        };
+        uint8_t bsteps = (mode == 0 || mode == 2 || mode == 6) ? 1 :
+                         (mode == 1 || mode == 5) ? 2 :
+                         (mode == 3 || mode == 7) ? 4 :
+                         (mode == 4) ? 4 : 1;
+        (void)bsteps;
+
+        uint32_t step = 0;
+        for (uint32_t i = 0; i < count; i++) {
+            uint32_t a_addr = ((uint32_t)a_bank << 16) | a_off;
+            uint8_t b_target = bbase + b_off[mode][step & 0x3];
+            if (param & 0x80) {
+                /* B->A (PPU read into RAM). Rare in boot. Ignored for now. */
+            } else {
+                /* A->B. The common direction. Read source byte, write to $21XX. */
+                uint8_t byte_val = bus->ram[a_addr & (SMRPG_BUS_SIZE - 1)];
+                uint32_t b_addr = 0x002100 + b_target;
+                smrpg_bus_write8(bus, b_addr, byte_val);
+            }
+            if (a_dir) {
+                a_off = (uint16_t)(a_off + (int8_t)a_dir);
+            }
+            step++;
+            s_dma_bytes++;
+        }
+        /* Per SNES manual: writeback the consumed count = 0. */
+        s_dma_regs[ch][5] = 0;
+        s_dma_regs[ch][6] = 0;
+        s_dma_transfers++;
+    }
+}
+
 static uint32_t slot_to_addr(int slot) {
     if (slot < 0x100)  return 0x2100 + slot;
     if (slot < 0x200)  return 0x2200 + (slot - 0x100);
@@ -159,6 +248,11 @@ static void install_io_handlers(smrpg_bus_t *bus) {
     /* M2c: CGRAM (palette). $2121 -> 0x021, $2122 -> 0x022. */
     bus->io_write[0x021] = io_cgram_addr_write;
     bus->io_write[0x022] = io_cgram_data_write;
+    /* M2d: DMA. $420B -> 0x20B (MDMAEN); $4300-$437F -> 0x300-0x37F. */
+    bus->io_write[0x20B] = io_mdmaen_write;
+    for (int s = 0x300; s < 0x380; s++) {
+        bus->io_write[s] = io_dma_chan_write;
+    }
 }
 
 static void splash_init(void) {
@@ -214,10 +308,12 @@ static void refresh_io_lines(void) {
         "Top IO writes (cumulative across runs):");
     C2D_TextOptimize(&s_splash_hint);
     snprintf(s_status_buf, sizeof s_status_buf,
-        "Boots: %d  VRAM: %lu  CGRAM: %lu",
+        "Boots:%d V:%lu C:%lu DMA:%lu/%lu",
         s_boot_runs,
         (unsigned long)s_vram_writes,
-        (unsigned long)s_cgram_writes);
+        (unsigned long)s_cgram_writes,
+        (unsigned long)s_dma_transfers,
+        (unsigned long)s_dma_bytes);
     C2D_TextParse(&s_splash_status, s_splash_buf, s_status_buf);
     C2D_TextOptimize(&s_splash_status);
     for (int j = 0; j < 6; j++) {
