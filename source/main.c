@@ -67,11 +67,11 @@ static inline void fuse_tick(void) {
  * IO). Limit is generous: the boot reasonably entries ~50k functions before
  * settling into the main loop. */
 static uint32_t s_fn_entries = 0;
-/* Confirmed-working fuse limit. With branches also ticking the fuse, the
- * limit covers both function calls AND intra-function loop iterations.
- * Bumped 2M -> 20M so the boot can push past its first big spin loop
- * (~2M branches, 65k iterations on $2100) and reach the next phase. */
-#define BOOT_FUSE_FN_LIMIT 20000000
+/* Boot is doing massive WRAM init / timing delays (~20M ticks but no
+ * repeated reads means no poll-flag — it's writes + compute). Bumping
+ * to 200M (≈20 seconds wall-clock) to see if the init naturally
+ * completes. */
+#define BOOT_FUSE_FN_LIMIT 200000000
 
 void smrpg_fuse_tick(void) {
     s_fn_entries++;
