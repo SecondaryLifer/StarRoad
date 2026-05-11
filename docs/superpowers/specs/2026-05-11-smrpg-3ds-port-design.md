@@ -18,8 +18,9 @@
 
 ## 2. Target hardware
 
-- **Primary:** Old 3DS (the performance floor).
-- **Enhanced:** New 3DS uses cores 2 and 3 for the SA-1 thread and audio thread respectively. Must remain playable on Old 3DS if at all possible (see R4).
+- **Primary:** New 3DS / New 2DS XL (only). Old 3DS / 2DS / original 3DS XL are explicitly out of scope.
+- **Why New-3DS-only:** the ~3x ARM clock plus the second app core let us write the PPU, SA-1 scheduler, and audio glue straightforwardly — no lazy-flag transpilation pass, no hand-tuned NEON, no SA-1/main-CPU interleave. Decision locked 2026-05-11 (after M1d) as a speed-to-playable optimization. Backporting to Old 3DS is not architecturally precluded — it would require revisiting items currently descoped (lazy flags, PPU optimization, single-core SA-1 scheduling), but is not a current goal.
+- **Thread layout on New 3DS:** core 0 = main CPU + game logic, core 1 = UI / input, core 2 = SA-1 coprocessor thread, core 3 = audio (SPC700) thread.
 
 ## 3. Architecture overview
 
@@ -341,15 +342,13 @@ Our threading model is not cycle-exact, and SMRPG may rely on relative timing be
 
 ### R3 — Lazy flag transpilation bugs (MEDIUM-HIGH)
 
-Single biggest source of obscure, hard-to-bisect bugs.
+**REMOVED 2026-05-11.** Originally MEDIUM-HIGH and "single biggest source of obscure bugs." Removed when the project committed to New-3DS-only (see §2): eager flag updates fit the New 3DS budget, so we always emit every flag every time. Trivially correct and bisectable.
 
-**Mitigation.** `--no-lazy-flags` mode emits everything eagerly; diff against reference interpreter. Ship eager mode for releases until lazy mode is trusted.
+### R4 — Software PPU performance (LOW)
 
-### R4 — Software PPU performance on Old 3DS (MEDIUM)
+Per-scanline rendering with all SMRPG's HDMA / color-math effects fits the New 3DS budget straightforwardly. Original concern (MEDIUM) was about Old 3DS, which is no longer a target.
 
-Per-scanline rendering with all SMRPG's HDMA / color-math effects may not fit Old 3DS budget.
-
-**Mitigation.** Hybrid renderer (PICA200 for sprites + Mode 7, software for backgrounds) is held in reserve. Decision deferred to M2 when we have real numbers. Worst case: drop Old 3DS support.
+**Mitigation if needed.** Hybrid renderer (PICA200 for sprites + Mode 7, software for backgrounds) is still held in reserve in case a specific late-game effect (e.g. Booster Hill, Yoshi racing) exceeds budget.
 
 ### R5 — Self-modifying / dynamic code (MEDIUM)
 
