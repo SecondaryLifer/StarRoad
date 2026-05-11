@@ -99,15 +99,24 @@ static void io_log_write(smrpg_bus_t *bus, uint32_t addr, uint8_t v) {
  * exit. Returning 0x80 always-pending lets each boot pass complete one
  * iteration and return to the splash. Real frame timing comes later.
  */
+/* $4210/$4212 must TOGGLE so the boot's wait-for-edge loops actually exit.
+ * Returning a constant 0x80 made BPL/BMI loops spin forever depending on
+ * which way they read the flag. Alternating between 0x80 and 0x00 simulates
+ * vblank transitions and lets BOTH "wait for set" and "wait for clear"
+ * patterns make progress. */
+static uint8_t s_rdnmi_toggle;
+static uint8_t s_hvbjoy_toggle;
 static uint8_t io_rdnmi_read(smrpg_bus_t *bus, uint32_t addr) {
     (void)bus; (void)addr;
     fuse_tick();
-    return 0x80;
+    s_rdnmi_toggle ^= 0x80;
+    return s_rdnmi_toggle;
 }
 static uint8_t io_hvbjoy_read(smrpg_bus_t *bus, uint32_t addr) {
     (void)bus; (void)addr;
     fuse_tick();
-    return 0x80;
+    s_hvbjoy_toggle ^= 0x80;
+    return s_hvbjoy_toggle;
 }
 
 /* M2b: VRAM write tracking.
