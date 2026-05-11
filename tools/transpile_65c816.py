@@ -1355,7 +1355,9 @@ def emit_routines_bulk(
         else:
             body = "    (void)cpu; (void)mem;\n"
         func_bodies.append(
-            f"void {fn}(cpu816_t *cpu, smrpg_bus_t *mem) {{\n{body}}}\n\n"
+            f"void {fn}(cpu816_t *cpu, smrpg_bus_t *mem) {{\n"
+            f"    smrpg_fuse_tick();\n"
+            f"{body}}}\n\n"
         )
 
     # Stubs for external + decode-failure routines that are CALLED but not
@@ -1396,6 +1398,9 @@ def emit_routines_bulk(
         + "".join(func_decls)
         + "void smrpg_first_generated_function(cpu816_t *cpu);\n"
         + "smrpg_bus_t *smrpg_first_generated_bus(void);\n"
+        + "/* Per-function fuse — defined in source/main.c. Every generated\n"
+        + " * routine calls this on entry to abort runaways. */\n"
+        + "void smrpg_fuse_tick(void);\n"
         + "\n"
         + "#endif\n"
     )

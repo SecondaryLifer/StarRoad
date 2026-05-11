@@ -56,6 +56,22 @@ static inline void fuse_tick(void) {
     }
 }
 
+/* Counts every transpiled function entry so we catch pure-CPU runaway loops
+ * (e.g. infinite recursion through main-game-loop routines that never hit
+ * IO). Limit is generous: the boot reasonably entries ~50k functions before
+ * settling into the main loop. */
+static uint32_t s_fn_entries = 0;
+#define BOOT_FUSE_FN_LIMIT 200000
+
+void smrpg_fuse_tick(void) {
+    s_fn_entries++;
+    if (s_fn_entries > BOOT_FUSE_FN_LIMIT && s_boot_armed) {
+        s_boot_armed = 0;
+        s_last_abort_was_fuse = 1;
+        longjmp(s_boot_abort_jmp, 1);
+    }
+}
+
 static void io_log_write(smrpg_bus_t *bus, uint32_t addr, uint8_t v) {
     int slot = smrpg_bus_io_slot(addr);
     if (slot >= 0 && slot < 0x400) {
@@ -330,9 +346,10 @@ static void refresh_io_lines(void) {
         "Top IO writes (cumulative across runs):");
     C2D_TextOptimize(&s_splash_hint);
     snprintf(s_status_buf, sizeof s_status_buf,
-        "Boots:%d %s IO:%lu V:%lu C:%lu DMA:%lu/%lu",
+        "Boots:%d %s Fn:%lu IO:%lu V:%lu C:%lu DMA:%lu/%lu",
         s_boot_runs,
         s_last_abort_was_fuse ? "FUSE" : "OK",
+        (unsigned long)s_fn_entries,
         (unsigned long)s_io_total,
         (unsigned long)s_vram_writes,
         (unsigned long)s_cgram_writes,
@@ -409,6 +426,7 @@ int main(int argc, char **argv) {
         if (kDown & KEY_START) break;
         if (kDown & KEY_A) {
             s_io_total = 0;
+            s_fn_entries = 0;
             s_last_abort_was_fuse = 0;
             s_boot_armed = 1;
             if (setjmp(s_boot_abort_jmp) == 0) {
