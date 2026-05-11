@@ -94,11 +94,19 @@ static uint32_t s_trace_hot_streak = 0;
  * Per-bank counters reveal which memory REGION is hot even if no single
  * address dominates. */
 static uint32_t s_reads_per_bank[256];
+/* Within bank $00 specifically (where 99%+ of reads landed), break down
+ * by 256-byte page so we can tell which region: WRAM-mirror ($0000-$1FFF),
+ * SA-1 BWRAM ($6000-$7FFF), or ROM ($8000-$FFFF). */
+static uint32_t s_reads_per_page_bank0[256];
 static uint32_t s_total_traced_reads = 0;
 
 void smrpg_bus_trace_read(uint32_t addr) {
     s_total_traced_reads++;
-    s_reads_per_bank[(addr >> 16) & 0xFF]++;
+    uint8_t bank = (addr >> 16) & 0xFF;
+    s_reads_per_bank[bank]++;
+    if (bank == 0) {
+        s_reads_per_page_bank0[(addr >> 8) & 0xFF]++;
+    }
     if (addr == s_trace_last_addr) {
         s_trace_streak++;
         if (s_trace_streak > s_trace_hot_streak) {
@@ -118,6 +126,19 @@ static int hottest_bank(void) {
     for (int i = 0; i < 256; i++) {
         if (s_reads_per_bank[i] > hc) {
             hc = s_reads_per_bank[i];
+            hot = i;
+        }
+    }
+    return hot;
+}
+
+/* Hottest 256-byte page within bank $00 (returns -1 if none). */
+static int hottest_page_bank0(void) {
+    int hot = -1;
+    uint32_t hc = 0;
+    for (int i = 0; i < 256; i++) {
+        if (s_reads_per_page_bank0[i] > hc) {
+            hc = s_reads_per_page_bank0[i];
             hot = i;
         }
     }
@@ -524,15 +545,24 @@ static void refresh_live_status(void) {
     /* Append the live state into s_status_buf without disturbing post-boot
      * fields. Use a separate buffer + text slot? Simpler: rebuild here. */
     int hb = hottest_bank();
+    int hp = hottest_page_bank0();
+    /* Label the page by region for at-a-glance interpretation. */
+    const char *region = "?";
+    if (hp >= 0) {
+        if (hp < 0x20)      region = "WRAM-mirror";
+        else if (hp < 0x60) region = "IO-mirror";
+        else if (hp < 0x80) region = "SA1-BWRAM";
+        else                region = "ROM-bank0";
+    }
     snprintf(s_status_buf, sizeof s_status_buf,
-        "B:%d %s Fn:%lu IO:%lu reads:%lu hotBank:$%02X x%lu",
+        "B:%d %s reads:%lu bank$%02X hotPg:$%02X (%s) x%lu",
         s_boot_runs,
         s_last_abort_was_fuse ? "FUSE" : (s_boot_runs ? "OK" : "-"),
-        (unsigned long)s_fn_entries,
-        (unsigned long)s_io_total,
         (unsigned long)s_total_traced_reads,
         hb < 0 ? 0 : (unsigned)hb,
-        hb < 0 ? 0UL : (unsigned long)s_reads_per_bank[hb]);
+        hp < 0 ? 0 : (unsigned)hp,
+        region,
+        hp < 0 ? 0UL : (unsigned long)s_reads_per_page_bank0[hp]);
 }
 
 int main(int argc, char **argv) {
@@ -574,6 +604,7 @@ int main(int argc, char **argv) {
             s_trace_hot_streak = 0;
             s_total_traced_reads = 0;
             memset(s_reads_per_bank, 0, sizeof s_reads_per_bank);
+            memset(s_reads_per_page_bank0, 0, sizeof s_reads_per_page_bank0);
             s_boot_armed = 1;
             if (setjmp(s_boot_abort_jmp) == 0) {
                 cpu816_reset(&cpu);
