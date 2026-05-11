@@ -574,13 +574,20 @@ static void refresh_live_status(void) {
      * fields. Use a separate buffer + text slot? Simpler: rebuild here. */
     int t_idx[3]; uint32_t t_cnt[3];
     top3_dp(t_idx, t_cnt);
+    /* Read the 24-bit pointer stored at DP $20:$21:$22 from the bus's RAM.
+     * If this points into the ROM range ($C0:0000+), the boot is trying
+     * to dereference ROM data we haven't loaded into the runtime. */
+    smrpg_bus_t *bus = smrpg_first_generated_bus();
+    uint32_t ptr_20 = (uint32_t)bus->ram[0x20]
+                    | ((uint32_t)bus->ram[0x21] << 8)
+                    | ((uint32_t)bus->ram[0x22] << 16);
     snprintf(s_status_buf, sizeof s_status_buf,
-        "B:%d %s Top-DP: $%02X=%lu  $%02X=%lu  $%02X=%lu",
+        "B:%d %s Top-DP: $20=%lu (ptr=$%06lX)",
         s_boot_runs,
         s_last_abort_was_fuse ? "FUSE" : (s_boot_runs ? "OK" : "-"),
-        t_idx[0] < 0 ? 0 : (unsigned)t_idx[0], (unsigned long)t_cnt[0],
-        t_idx[1] < 0 ? 0 : (unsigned)t_idx[1], (unsigned long)t_cnt[1],
-        t_idx[2] < 0 ? 0 : (unsigned)t_idx[2], (unsigned long)t_cnt[2]);
+        (unsigned long)t_cnt[0],
+        (unsigned long)ptr_20);
+    (void)t_idx;
 }
 
 int main(int argc, char **argv) {
