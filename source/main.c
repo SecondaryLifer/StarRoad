@@ -16,6 +16,12 @@
 #include <string.h>
 #include <setjmp.h>
 
+/* Override libctru's default main-thread stack size. The transpiled boot
+ * path has deep call chains that GCC at -O2 doesn't always tail-call-
+ * optimize, so the default ~32 KB stack overflows almost immediately.
+ * 16 MB is generous and fits easily on New 3DS. */
+unsigned int __stacksize__ = 16 * 1024 * 1024;
+
 #include "bottomscreen/party_panel.h"
 #include "smrpg_generated.h"      /* from source/game/generated/ */
 #include "cpu/cpu816.h"
