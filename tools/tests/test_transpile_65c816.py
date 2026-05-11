@@ -48,3 +48,44 @@ def test_parse_first_label_errors_on_no_label(tmp_path: Path) -> None:
 def test_parse_first_label_errors_on_missing_file(tmp_path: Path) -> None:
     with pytest.raises(TranspileError):
         parse_first_label(tmp_path / "absent.asm")
+
+
+def test_emit_stub_writes_header_and_source(tmp_path: Path) -> None:
+    from tools.transpile_65c816 import Label, emit_stub
+
+    src = tmp_path / "in.asm"
+    src.write_text("CODE_C00000:\n    RTS\n")
+    label = Label(name="CODE_C00000", line=1, source=src)
+
+    out_dir = tmp_path / "out"
+    out_dir.mkdir()
+    c_path, h_path = emit_stub(label, out_dir)
+
+    assert c_path == out_dir / "smrpg_generated.c"
+    assert h_path == out_dir / "smrpg_generated.h"
+
+    c_text = c_path.read_text()
+    h_text = h_path.read_text()
+
+    # The C file includes its own header and declares the function.
+    assert '#include "smrpg_generated.h"' in c_text
+    assert "void smrpg_CODE_C00000(cpu816_t *cpu)" in c_text
+    # Function uses (void)cpu to silence unused-param warnings under -Wall.
+    assert "(void)cpu;" in c_text
+
+    # The header declares the function and includes cpu816.h.
+    assert "cpu/cpu816.h" in h_text
+    assert "void smrpg_CODE_C00000(cpu816_t *cpu)" in h_text
+
+
+def test_emit_stub_rejects_invalid_label_name(tmp_path: Path) -> None:
+    from tools.transpile_65c816 import Label, emit_stub, TranspileError
+
+    src = tmp_path / "in.asm"
+    src.write_text("X:\n    RTS\n")
+    # Bad name: would produce an invalid C identifier prefix collision.
+    bad = Label(name="123bad", line=1, source=src)
+    out_dir = tmp_path / "out"
+    out_dir.mkdir()
+    with pytest.raises(TranspileError):
+        emit_stub(bad, out_dir)
