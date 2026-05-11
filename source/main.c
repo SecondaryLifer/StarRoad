@@ -82,6 +82,27 @@ void smrpg_fuse_tick(void) {
     }
 }
 
+/* M2e-trace: record consecutive-read streaks. The boot's poll loop reads
+ * the same address millions of times in a row; the address with the
+ * longest run is almost certainly the flag it's waiting on. */
+static uint32_t s_trace_last_addr = 0xFFFFFFFF;
+static uint32_t s_trace_streak = 0;
+static uint32_t s_trace_hot_addr = 0;
+static uint32_t s_trace_hot_streak = 0;
+
+void smrpg_bus_trace_read(uint32_t addr) {
+    if (addr == s_trace_last_addr) {
+        s_trace_streak++;
+        if (s_trace_streak > s_trace_hot_streak) {
+            s_trace_hot_streak = s_trace_streak;
+            s_trace_hot_addr = addr;
+        }
+    } else {
+        s_trace_last_addr = addr;
+        s_trace_streak = 1;
+    }
+}
+
 static void io_log_write(smrpg_bus_t *bus, uint32_t addr, uint8_t v) {
     int slot = smrpg_bus_io_slot(addr);
     if (slot >= 0 && slot < 0x400) {
@@ -482,15 +503,14 @@ static void refresh_live_status(void) {
     /* Append the live state into s_status_buf without disturbing post-boot
      * fields. Use a separate buffer + text slot? Simpler: rebuild here. */
     snprintf(s_status_buf, sizeof s_status_buf,
-        "F:%lu B:%d %s Fn:%lu IO:%lu DMA:%lu lastDMA:$21%02X x%lu",
-        (unsigned long)s_frame,
+        "B:%d %s Fn:%lu IO:%lu DMA:%lu pollAddr:$%06lX x%lu",
         s_boot_runs,
         s_last_abort_was_fuse ? "FUSE" : (s_boot_runs ? "OK" : "-"),
         (unsigned long)s_fn_entries,
         (unsigned long)s_io_total,
         (unsigned long)s_dma_transfers,
-        s_last_dma_b_target,
-        (unsigned long)s_last_dma_count);
+        (unsigned long)s_trace_hot_addr,
+        (unsigned long)s_trace_hot_streak);
 }
 
 int main(int argc, char **argv) {
@@ -526,6 +546,10 @@ int main(int argc, char **argv) {
             s_io_total = 0;
             s_fn_entries = 0;
             s_last_abort_was_fuse = 0;
+            s_trace_last_addr = 0xFFFFFFFF;
+            s_trace_streak = 0;
+            s_trace_hot_addr = 0;
+            s_trace_hot_streak = 0;
             s_boot_armed = 1;
             if (setjmp(s_boot_abort_jmp) == 0) {
                 cpu816_reset(&cpu);

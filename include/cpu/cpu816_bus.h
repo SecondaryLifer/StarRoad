@@ -54,12 +54,19 @@ static inline int smrpg_bus_io_slot(uint32_t addr) {
     return -1;
 }
 
+/* M2e-trace: optional external read-trace hook. If the host (source/main.c)
+ * defines this symbol, every non-IO bus read calls it. Used to detect
+ * boot-time poll loops by counting consecutive reads of the same address.
+ * Default no-op when unused. */
+__attribute__((weak)) void smrpg_bus_trace_read(uint32_t addr);
+
 static inline uint8_t smrpg_bus_read8(smrpg_bus_t *bus, uint32_t addr) {
     addr &= (SMRPG_BUS_SIZE - 1);
     int slot = smrpg_bus_io_slot(addr);
     if (slot >= 0 && bus->io_read[slot]) {
         return bus->io_read[slot](bus, addr);
     }
+    if (smrpg_bus_trace_read) smrpg_bus_trace_read(addr);
     return bus->ram[addr];
 }
 
