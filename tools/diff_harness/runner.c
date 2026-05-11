@@ -5,6 +5,11 @@
  * state to stdout. The pytest diff test compares this byte-for-byte
  * against the Python reference interpreter.
  *
+ * M1l: the routine now takes an smrpg_bus_t* instead of a raw byte array.
+ * The diff harness constructs a stub bus with no IO handlers registered,
+ * so all reads/writes fall through to the flat g_ram buffer -- exact-match
+ * behaviour with the refsim is preserved.
+ *
  * Stdin format (one field per line):
  *   A <hex>          ; initial accumulator (0..FFFF)
  *   X <hex>
@@ -27,15 +32,16 @@
 #include <string.h>
 
 #include "runtime.h"
+#include "cpu/cpu816_bus.h"
 #include "smrpg_generated.h"
 
-#define MEM_SIZE (1u << 24)
-
-static uint8_t g_mem[MEM_SIZE];
+static uint8_t g_ram[SMRPG_BUS_SIZE];
+static smrpg_bus_t g_bus;
 
 int main(void) {
     cpu816_t cpu;
     cpu816_reset(&cpu);
+    smrpg_bus_init(&g_bus, g_ram);
 
     char line[128];
     while (fgets(line, sizeof line, stdin)) {
@@ -55,16 +61,16 @@ int main(void) {
         else if (!strcmp(tag, "P"))  cpu.p  = (uint8_t)v1;
         else if (!strcmp(tag, "E"))  cpu.e  = (uint8_t)v1;
         else if (!strcmp(tag, "M")) {
-            if (n == 3 && v1 < MEM_SIZE) g_mem[v1] = (uint8_t)v2;
+            if (n == 3 && v1 < SMRPG_BUS_SIZE) g_ram[v1] = (uint8_t)v2;
         }
     }
 
-    SMRPG_ENTRY(&cpu, g_mem);
+    SMRPG_ENTRY(&cpu, &g_bus);
 
     printf("A %X\nX %X\nY %X\nSP %X\nDP %X\nDB %X\nPB %X\nP %X\nE %u\n",
            cpu.a, cpu.x, cpu.y, cpu.sp, cpu.dp, cpu.db, cpu.pb, cpu.p, cpu.e);
     for (uint32_t i = 0; i <= 0xFFFF; i++) {
-        if (g_mem[i]) printf("M %X %X\n", i, g_mem[i]);
+        if (g_ram[i]) printf("M %X %X\n", i, g_ram[i]);
     }
     return 0;
 }
