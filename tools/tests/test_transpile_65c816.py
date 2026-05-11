@@ -187,3 +187,21 @@ def test_emit_routine_with_and(tmp_path: Path) -> None:
     # AND emits "... & ((uint8_t)(0x0F))" (parens around the cast).
     assert "0x0F" in c_text
     assert " & ((uint8_t)" in c_text
+
+
+def test_emit_routine_with_indexed_modes(tmp_path: Path) -> None:
+    from tools.transpile_65c816 import emit_routine
+    src = tmp_path / "r.asm"
+    src.write_text(
+        "ENTRY:\n"
+        "    LDA.b $07,x\n"
+        "    STA.w $3000,y\n"
+        "    RTS\n"
+    )
+    c_path, _ = emit_routine(src, "ENTRY", tmp_path / "out")
+    c_text = c_path.read_text()
+    # DP,X uses cpu->x in the EA expression.
+    assert "0x07 + cpu->x" in c_text
+    # ABS,Y uses cpu->y and the data-bank shift.
+    assert "0x3000 + cpu->y" in c_text
+    assert "cpu->db << 16" in c_text

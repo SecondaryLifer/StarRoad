@@ -135,11 +135,17 @@ from .refsim.decoder import AddrMode, Instruction, decode_routine_with_labels  #
 
 
 def _ea(insn: Instruction) -> str:
-    """Effective-address C expression for DP / ABS."""
+    """Effective-address C expression."""
     if insn.mode is AddrMode.DP:
         return f"((cpu->dp + 0x{insn.operand:02X}) & 0xFFFF)"
     if insn.mode is AddrMode.ABS:
         return f"(((cpu->db << 16) | 0x{insn.operand:04X}) & 0xFFFFFF)"
+    if insn.mode is AddrMode.DP_X:
+        return f"((cpu->dp + 0x{insn.operand:02X} + cpu->x) & 0xFFFF)"
+    if insn.mode is AddrMode.ABS_X:
+        return f"((cpu->db << 16) | ((0x{insn.operand:04X} + cpu->x) & 0xFFFF))"
+    if insn.mode is AddrMode.ABS_Y:
+        return f"((cpu->db << 16) | ((0x{insn.operand:04X} + cpu->y) & 0xFFFF))"
     raise TranspileError(f"no EA for {insn}")
 
 
