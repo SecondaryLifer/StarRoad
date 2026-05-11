@@ -18,7 +18,7 @@ class UnprovableWidthsError(RuntimeError):
 
 
 # Block-terminating opcodes that do not fall through.
-_NO_FALLTHROUGH = {"JMP", "BRA", "RTS", "RTL", "RTI"}
+_NO_FALLTHROUGH = {"JMP", "BRA", "RTS", "RTL", "RTI", "JML", "BRL"}
 # Conditional branches: push target onto worklist; fallthrough also continues.
 _COND_BRANCHES = {"BNE", "BEQ", "BCC", "BCS", "BPL", "BMI", "BVC", "BVS"}
 
@@ -107,7 +107,7 @@ def analyze(insns: list[Instruction],
                 continue
 
             if op in _NO_FALLTHROUGH:
-                if op in ("JMP", "BRA"):
+                if op in ("JMP", "BRA", "JML", "BRL"):
                     target = labels[ins.operand]
                     worklist.append((target, (a, x)))
                 # End of block.

@@ -84,7 +84,17 @@ def _pull8(cpu: "CpuState", mem: Memory) -> int:
     return mem.read8(cpu.sp & 0xFFFF)
 
 
-def _effective_addr(insn: Instruction, cpu: "CpuState") -> int:
+def _read16(mem: Memory, addr: int) -> int:
+    return mem.read8(addr) | (mem.read8((addr + 1) & 0xFFFFFF) << 8)
+
+
+def _read24(mem: Memory, addr: int) -> int:
+    return (mem.read8(addr)
+            | (mem.read8((addr + 1) & 0xFFFFFF) << 8)
+            | (mem.read8((addr + 2) & 0xFFFFFF) << 16))
+
+
+def _effective_addr(insn: Instruction, cpu: "CpuState", mem: Memory) -> int:
     xw = _x_width(insn, cpu)
     x_mask = (1 << xw) - 1
     x_off = cpu.x & x_mask
@@ -100,6 +110,29 @@ def _effective_addr(insn: Instruction, cpu: "CpuState") -> int:
         return (cpu.db << 16) | ((insn.operand + x_off) & 0xFFFF)
     if insn.mode is AddrMode.ABS_Y:
         return (cpu.db << 16) | ((insn.operand + y_off) & 0xFFFF)
+    # --- M1g ---
+    if insn.mode is AddrMode.ABS_LONG:
+        return insn.operand & 0xFFFFFF
+    if insn.mode is AddrMode.ABS_LONG_X:
+        return (insn.operand + x_off) & 0xFFFFFF
+    if insn.mode is AddrMode.DP_IND:
+        ptr = (cpu.dp + insn.operand) & 0xFFFF
+        addr16 = _read16(mem, ptr)
+        return ((cpu.db << 16) | addr16) & 0xFFFFFF
+    if insn.mode is AddrMode.DP_IND_Y:
+        ptr = (cpu.dp + insn.operand) & 0xFFFF
+        addr16 = _read16(mem, ptr)
+        return ((cpu.db << 16) | ((addr16 + y_off) & 0xFFFF)) & 0xFFFFFF
+    if insn.mode is AddrMode.DP_X_IND:
+        ptr = (cpu.dp + insn.operand + x_off) & 0xFFFF
+        addr16 = _read16(mem, ptr)
+        return ((cpu.db << 16) | addr16) & 0xFFFFFF
+    if insn.mode is AddrMode.DP_IND_LONG:
+        ptr = (cpu.dp + insn.operand) & 0xFFFF
+        return _read24(mem, ptr)
+    if insn.mode is AddrMode.DP_IND_LONG_Y:
+        ptr = (cpu.dp + insn.operand) & 0xFFFF
+        return (_read24(mem, ptr) + y_off) & 0xFFFFFF
     raise RuntimeError(f"effective addr undefined for {insn}")
 
 
@@ -134,7 +167,7 @@ def _read_op(insn: Instruction, cpu: "CpuState", mem: Memory, width: int) -> int
     """Read the operand value at the requested width, honouring address mode."""
     if insn.mode is AddrMode.IMM:
         return insn.operand & ((1 << width) - 1)
-    ea = _effective_addr(insn, cpu)
+    ea = _effective_addr(insn, cpu, mem)
     if width == 8:
         return mem.read8(ea)
     return mem.read8(ea) | (mem.read8(ea + 1) << 8)
@@ -216,12 +249,12 @@ def execute(insn: Instruction, cpu: "CpuState", mem: Memory,
 
     if op == "STA":
         w = _a_width(insn, cpu)
-        _write_mem(mem, _effective_addr(insn, cpu), cpu.a, w)
+        _write_mem(mem, _effective_addr(insn, cpu, mem), cpu.a, w)
         return None
 
     if op == "STX":
         w = _x_width(insn, cpu)
-        _write_mem(mem, _effective_addr(insn, cpu), cpu.x, w)
+        _write_mem(mem, _effective_addr(insn, cpu, mem), cpu.x, w)
         return None
 
     if op == "INC":
@@ -232,7 +265,7 @@ def execute(insn: Instruction, cpu: "CpuState", mem: Memory,
             _write_a(cpu, v, w)
             cpu.set_zn(v, w)
         else:
-            ea = _effective_addr(insn, cpu)
+            ea = _effective_addr(insn, cpu, mem)
             cur = _read_mem(mem, ea, w)
             mask = (1 << w) - 1
             v = (cur + 1) & mask
@@ -248,7 +281,7 @@ def execute(insn: Instruction, cpu: "CpuState", mem: Memory,
             _write_a(cpu, v, w)
             cpu.set_zn(v, w)
         else:
-            ea = _effective_addr(insn, cpu)
+            ea = _effective_addr(insn, cpu, mem)
             cur = _read_mem(mem, ea, w)
             mask = (1 << w) - 1
             v = (cur - 1) & mask
@@ -320,7 +353,7 @@ def execute(insn: Instruction, cpu: "CpuState", mem: Memory,
     # --- M1d helpers (width-aware) ---
     if op == "STZ":
         w = _a_width(insn, cpu)
-        _write_mem(mem, _effective_addr(insn, cpu), 0, w)
+        _write_mem(mem, _effective_addr(insn, cpu, mem), 0, w)
         return None
 
     if op == "CMP":
@@ -363,7 +396,7 @@ def execute(insn: Instruction, cpu: "CpuState", mem: Memory,
             _write_a(cpu, r, w)
             cpu.set_zn(r, w)
         else:
-            ea = _effective_addr(insn, cpu)
+            ea = _effective_addr(insn, cpu, mem)
             v = _read_mem(mem, ea, w)
             r = (v << 1) & mask
             cpu._set_flag(FLAG_C, bool(v & sign))
@@ -381,7 +414,7 @@ def execute(insn: Instruction, cpu: "CpuState", mem: Memory,
             _write_a(cpu, r, w)
             cpu.set_zn(r, w)
         else:
-            ea = _effective_addr(insn, cpu)
+            ea = _effective_addr(insn, cpu, mem)
             v = _read_mem(mem, ea, w)
             r = v >> 1
             cpu._set_flag(FLAG_C, bool(v & 0x01))
@@ -572,7 +605,7 @@ def execute(insn: Instruction, cpu: "CpuState", mem: Memory,
         return None
     if op == "TRB":
         w = _a_width(insn, cpu)
-        ea = _effective_addr(insn, cpu)
+        ea = _effective_addr(insn, cpu, mem)
         v = mem.read8(ea) if w == 8 else (mem.read8(ea) | (mem.read8(ea + 1) << 8))
         a_mask = cpu.a & ((1 << w) - 1)
         cpu._set_flag(FLAG_Z, (a_mask & v) == 0)
@@ -581,7 +614,7 @@ def execute(insn: Instruction, cpu: "CpuState", mem: Memory,
         return None
     if op == "TSB":
         w = _a_width(insn, cpu)
-        ea = _effective_addr(insn, cpu)
+        ea = _effective_addr(insn, cpu, mem)
         v = mem.read8(ea) if w == 8 else (mem.read8(ea) | (mem.read8(ea + 1) << 8))
         a_mask = cpu.a & ((1 << w) - 1)
         cpu._set_flag(FLAG_Z, (a_mask & v) == 0)
@@ -606,6 +639,30 @@ def execute(insn: Instruction, cpu: "CpuState", mem: Memory,
         _pull8(cpu, mem)   # PCH
         _pull8(cpu, mem)   # PB (native mode only -- we always pull it)
         raise _Halt
+
+    # --- M1g: long jumps ---
+    if op == "JML":
+        return labels[insn.operand]
+    if op == "BRL":
+        return labels[insn.operand]
+
+    # --- M1g: block moves ---
+    if op in ("MVN", "MVP"):
+        src_bank = (insn.operand >> 8) & 0xFF
+        dst_bank = insn.operand & 0xFF
+        step = 1 if op == "MVN" else -1
+        # MVN/MVP update DB to dst_bank.
+        cpu.db = dst_bank
+        # Loop until A wraps from 0 to 0xFFFF (A + 1 bytes total).
+        count = (cpu.a & 0xFFFF) + 1
+        for _ in range(count):
+            src = (src_bank << 16) | (cpu.x & 0xFFFF)
+            dst = (dst_bank << 16) | (cpu.y & 0xFFFF)
+            mem.write8(dst & 0xFFFFFF, mem.read8(src & 0xFFFFFF))
+            cpu.x = (cpu.x + step) & 0xFFFF
+            cpu.y = (cpu.y + step) & 0xFFFF
+        cpu.a = 0xFFFF   # post-block-move, A = 0xFFFF
+        return None
 
     raise RuntimeError(f"unhandled opcode {op}")
 

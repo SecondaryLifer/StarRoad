@@ -937,3 +937,98 @@ def test_refsim_rti_pulls_p_and_unwinds():
     insns = [Instruction("RTI", AddrMode.IMPLIED, None)]
     run(cpu, mem, insns, {})
     assert cpu.p == 0xA5
+
+
+# --- M1g: indirect addressing ---
+def test_refsim_lda_dp_ind():
+    """LDA (DP) -- fetch 16-bit pointer at DP, then read from (db|ptr)."""
+    cpu = _make_cpu(); cpu.dp = 0
+    mem = Memory()
+    mem.write8(0x0020, 0x34)   # pointer low
+    mem.write8(0x0021, 0x12)   # pointer high
+    mem.write8(0x1234, 0xAB)   # actual data
+    _exec_one(Instruction("LDA", AddrMode.DP_IND, 0x20), cpu, mem)
+    assert cpu.a & 0xFF == 0xAB
+
+
+def test_refsim_lda_dp_ind_y():
+    cpu = _make_cpu(); cpu.dp = 0; cpu.y = 0x10
+    mem = Memory()
+    mem.write8(0x0020, 0x00)
+    mem.write8(0x0021, 0x12)
+    mem.write8(0x1210, 0xCD)
+    _exec_one(Instruction("LDA", AddrMode.DP_IND_Y, 0x20), cpu, mem)
+    assert cpu.a & 0xFF == 0xCD
+
+
+def test_refsim_lda_dp_ind_long():
+    cpu = _make_cpu(); cpu.dp = 0
+    mem = Memory()
+    # [$20] points to $C12345 (24-bit pointer at $20/$21/$22).
+    mem.write8(0x0020, 0x45)
+    mem.write8(0x0021, 0x23)
+    mem.write8(0x0022, 0xC1)
+    mem.write8(0xC12345, 0xEF)
+    _exec_one(Instruction("LDA", AddrMode.DP_IND_LONG, 0x20), cpu, mem)
+    assert cpu.a & 0xFF == 0xEF
+
+
+def test_refsim_lda_abs_long():
+    cpu = _make_cpu()
+    mem = Memory()
+    mem.write8(0xC12345, 0x77)
+    _exec_one(Instruction("LDA", AddrMode.ABS_LONG, 0xC12345), cpu, mem)
+    assert cpu.a & 0xFF == 0x77
+
+
+def test_refsim_lda_abs_long_x():
+    cpu = _make_cpu(); cpu.x = 0x10
+    mem = Memory()
+    mem.write8(0xC12355, 0x99)
+    _exec_one(Instruction("LDA", AddrMode.ABS_LONG_X, 0xC12345), cpu, mem)
+    assert cpu.a & 0xFF == 0x99
+
+
+# --- M1g: long jumps ---
+def test_refsim_jml_resolves_label():
+    cpu = _make_cpu()
+    insn = Instruction("JML", AddrMode.LABEL, "TGT")
+    new_pc = execute(insn, cpu, Memory(), {"TGT": 99})
+    assert new_pc == 99
+
+
+def test_refsim_brl_resolves_label():
+    cpu = _make_cpu()
+    insn = Instruction("BRL", AddrMode.LABEL, "TGT")
+    new_pc = execute(insn, cpu, Memory(), {"TGT": 7})
+    assert new_pc == 7
+
+
+# --- M1g: block moves ---
+def test_refsim_mvn_copies_forward():
+    cpu = _make_cpu()
+    cpu.a = 3   # A+1 = 4 bytes
+    cpu.x = 0x0100
+    cpu.y = 0x0200
+    mem = Memory()
+    for i in range(4):
+        mem.write8(0x0100 + i, 0x10 + i)
+    # MVN $00,$00 -- both banks 0.
+    _exec_one(Instruction("MVN", AddrMode.BLOCK_MOVE, (0x00 << 8) | 0x00), cpu, mem)
+    for i in range(4):
+        assert mem.read8(0x0200 + i) == 0x10 + i
+    assert cpu.a & 0xFFFF == 0xFFFF
+
+
+def test_refsim_mvp_copies_backward():
+    cpu = _make_cpu()
+    cpu.a = 3
+    cpu.x = 0x0103
+    cpu.y = 0x0203
+    mem = Memory()
+    for i in range(4):
+        mem.write8(0x0100 + i, 0x10 + i)
+    _exec_one(Instruction("MVP", AddrMode.BLOCK_MOVE, (0x00 << 8) | 0x00), cpu, mem)
+    for i in range(4):
+        assert mem.read8(0x0200 + i) == 0x10 + i
+    assert cpu.a & 0xFFFF == 0xFFFF
