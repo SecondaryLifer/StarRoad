@@ -400,6 +400,26 @@ static void splash_draw(C3D_RenderTarget *top) {
     }
 }
 
+/* Live status updated every frame (independent of boot runs) so we can see
+ * the main loop is alive even before any boot press, and what keys are
+ * being seen. */
+static uint32_t s_frame = 0;
+static u32      s_last_kdown = 0;
+
+static void refresh_live_status(void) {
+    /* Append the live state into s_status_buf without disturbing post-boot
+     * fields. Use a separate buffer + text slot? Simpler: rebuild here. */
+    snprintf(s_status_buf, sizeof s_status_buf,
+        "F:%lu K:%08lX  Boots:%d %s Fn:%lu IO:%lu DMA:%lu",
+        (unsigned long)s_frame,
+        (unsigned long)s_last_kdown,
+        s_boot_runs,
+        s_last_abort_was_fuse ? "FUSE" : (s_boot_runs ? "OK" : "-"),
+        (unsigned long)s_fn_entries,
+        (unsigned long)s_io_total,
+        (unsigned long)s_dma_transfers);
+}
+
 int main(int argc, char **argv) {
     (void)argc; (void)argv;
 
@@ -423,6 +443,7 @@ int main(int argc, char **argv) {
     while (aptMainLoop()) {
         hidScanInput();
         u32 kDown = hidKeysDown();
+        s_last_kdown = kDown;
         if (kDown & KEY_START) break;
         if (kDown & KEY_A) {
             s_io_total = 0;
@@ -436,6 +457,29 @@ int main(int argc, char **argv) {
             s_boot_armed = 0;
             s_boot_runs++;
             refresh_io_lines();
+        }
+
+        s_frame++;
+        /* Update live status text every 8 frames (cheap enough). */
+        if ((s_frame & 0x07) == 0) {
+            refresh_live_status();
+            C2D_TextBufClear(s_splash_buf);
+            C2D_TextParse(&s_splash_title, s_splash_buf, "SMRPG 3DS port -- live");
+            C2D_TextOptimize(&s_splash_title);
+            C2D_TextParse(&s_splash_sub, s_splash_buf,
+                "Press A to run boot, START to exit. SELECT for one fn.");
+            C2D_TextOptimize(&s_splash_sub);
+            C2D_TextParse(&s_splash_hint, s_splash_buf,
+                "Live status updates every frame:");
+            C2D_TextOptimize(&s_splash_hint);
+            C2D_TextParse(&s_splash_status, s_splash_buf, s_status_buf);
+            C2D_TextOptimize(&s_splash_status);
+            /* re-parse the IO lines (they still point at the freed buf). */
+            for (int j = 0; j < 6; j++) {
+                C2D_TextParse(&s_splash_io[j], s_splash_buf,
+                    s_io_bufs[j][0] ? s_io_bufs[j] : " ");
+                C2D_TextOptimize(&s_splash_io[j]);
+            }
         }
 
         C3D_FrameBegin(C3D_FRAME_SYNCDRAW);
