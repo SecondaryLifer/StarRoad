@@ -83,11 +83,23 @@ def analyze(insns: list[Instruction],
                     if imm & 0x20: a = 8
                     if imm & 0x10: x = 8
                 idx += 1
+                # REP/SEP changed the widths. If we fall through into a label,
+                # we must end the block and re-enter via the worklist so the
+                # label's block_entry gets the new (a, x) — otherwise a later
+                # arrival from elsewhere with different widths would silently
+                # overwrite our tags rather than detect the conflict.
                 if idx in idx_to_label and idx < len(insns):
                     worklist.append((idx, (a, x)))
                     break
                 continue
 
+            # Note: cond branches always push their target onto the worklist,
+            # so any label reached via fallthrough from this point will also
+            # be entered through that target push. block_entry will be set
+            # via the worklist pop, and any future arrival with different
+            # widths will hit the conflict check. No mid-stream-label check
+            # needed here — unlike the REP/SEP and plain straight-line arms
+            # below, where missing the check would silently mask conflicts.
             if op in _COND_BRANCHES:
                 target = labels[ins.operand]
                 worklist.append((target, (a, x)))
