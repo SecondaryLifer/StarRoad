@@ -423,17 +423,18 @@ static void draw_cgram_swatch(C3D_RenderTarget *top, float ox, float oy, float c
     }
 }
 
-/* Draw a "heatmap" of the first 64 KB of VRAM as 64×64 cells where each
- * cell's brightness comes from the average byte value of the 16 bytes
- * it represents. Lets us visually see if anything got uploaded. */
+/* Draw a "heatmap" of the first 64 KB of VRAM as 32×32 cells where each
+ * cell's brightness comes from the average byte value of the 64 bytes
+ * it represents. Down-sampled from 64×64 to keep us comfortably under
+ * citro2d's batched-object limit per frame. */
 static void draw_vram_heatmap(C3D_RenderTarget *top, float ox, float oy, float cell) {
     (void)top;
-    for (int y = 0; y < 64; y++) {
-        for (int x = 0; x < 64; x++) {
-            int base = (y * 64 + x) * 16;
+    for (int y = 0; y < 32; y++) {
+        for (int x = 0; x < 32; x++) {
+            int base = (y * 32 + x) * 64;
             uint32_t sum = 0;
-            for (int k = 0; k < 16; k++) sum += s_vram[base + k];
-            uint8_t v = (uint8_t)(sum / 16);
+            for (int k = 0; k < 64; k++) sum += s_vram[base + k];
+            uint8_t v = (uint8_t)(sum / 64);
             u32 rgba = C2D_Color32(v, v, v, 0xFF);
             C2D_DrawRectSolid(ox + x * cell, oy + y * cell, 0.4f,
                               cell, cell, rgba);
@@ -457,8 +458,8 @@ static void splash_draw(C3D_RenderTarget *top) {
     /* CGRAM swatch: 16x16 grid of 6px squares = 96px wide, on the left. */
     draw_cgram_swatch(top, 8.0f, 70.0f, 6.0f);
 
-    /* VRAM heatmap: 64x64 cells of 2px each = 128px square, on the right. */
-    draw_vram_heatmap(top, 120.0f, 70.0f, 2.0f);
+    /* VRAM heatmap: 32x32 cells of 4px each = 128px square. */
+    draw_vram_heatmap(top, 120.0f, 70.0f, 4.0f);
 
     /* IO list to the right of the heatmap. */
     float y = 70.0f;
@@ -497,7 +498,11 @@ int main(int argc, char **argv) {
 
     gfxInitDefault();
     C3D_Init(C3D_DEFAULT_CMDBUF_SIZE);
-    C2D_Init(C2D_DEFAULT_MAX_OBJECTS);
+    /* Bumped from default 4096 to 16384 — the VRAM heatmap + CGRAM swatch
+     * alone draw ~2.5k rects per frame, plus there's text and the party
+     * panel on the bottom screen. Default would overflow and corrupt
+     * geometry. */
+    C2D_Init(16384);
     C2D_Prepare();
 
     C3D_RenderTarget *top    = C2D_CreateScreenTarget(GFX_TOP,    GFX_LEFT);
