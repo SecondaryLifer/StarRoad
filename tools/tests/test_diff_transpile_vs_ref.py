@@ -122,6 +122,20 @@ def _run_transpiled(asm_path: Path, entry: str, tmp_path: Path,
         """).lstrip(),
         {},
     ),
+    # Real routine from third_party/disassembly/SMRPG/Routine_Macros_SMRPG.asm
+    # (CODE_C02F67, line 6605). Renamed to ENTRY so we can reuse the harness.
+    # Writes $CA to $3022 then $04 to $3000 -- both SA-1 IO ports in SMRPG.
+    (
+        textwrap.dedent("""
+            ENTRY:
+                LDA.b #$CA
+                STA.w $3022
+                LDA.b #$04
+                STA.w $3000
+                RTS
+        """).lstrip(),
+        {},
+    ),
 ])
 def test_diff_transpiled_matches_reference(tmp_path: Path,
                                            asm: str, mem_init: dict[int, int]) -> None:
