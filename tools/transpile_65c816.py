@@ -146,6 +146,42 @@ def _ea(insn: Instruction) -> str:
         return f"((cpu->db << 16) | ((0x{insn.operand:04X} + cpu->x) & 0xFFFF))"
     if insn.mode is AddrMode.ABS_Y:
         return f"((cpu->db << 16) | ((0x{insn.operand:04X} + cpu->y) & 0xFFFF))"
+    # --- M1g ---
+    if insn.mode is AddrMode.ABS_LONG:
+        return f"(0x{insn.operand:06X} & 0xFFFFFF)"
+    if insn.mode is AddrMode.ABS_LONG_X:
+        return f"((0x{insn.operand:06X} + cpu->x) & 0xFFFFFF)"
+    if insn.mode is AddrMode.DP_IND:
+        # ptr = DP+op; addr = db<<16 | mem[ptr] | mem[ptr+1]<<8
+        return (
+            f"(((cpu->db) << 16) | "
+            f"((uint32_t)mem[((cpu->dp + 0x{insn.operand:02X}) & 0xFFFF)] | "
+            f"((uint32_t)mem[((cpu->dp + 0x{insn.operand:02X} + 1) & 0xFFFF)] << 8)))"
+        )
+    if insn.mode is AddrMode.DP_IND_Y:
+        return (
+            f"(((cpu->db) << 16) | "
+            f"(((uint32_t)mem[((cpu->dp + 0x{insn.operand:02X}) & 0xFFFF)] | "
+            f"((uint32_t)mem[((cpu->dp + 0x{insn.operand:02X} + 1) & 0xFFFF)] << 8)) + cpu->y) & 0xFFFF)"
+        )
+    if insn.mode is AddrMode.DP_X_IND:
+        return (
+            f"(((cpu->db) << 16) | "
+            f"((uint32_t)mem[((cpu->dp + 0x{insn.operand:02X} + cpu->x) & 0xFFFF)] | "
+            f"((uint32_t)mem[((cpu->dp + 0x{insn.operand:02X} + cpu->x + 1) & 0xFFFF)] << 8)))"
+        )
+    if insn.mode is AddrMode.DP_IND_LONG:
+        return (
+            f"((uint32_t)mem[((cpu->dp + 0x{insn.operand:02X}) & 0xFFFF)] | "
+            f"((uint32_t)mem[((cpu->dp + 0x{insn.operand:02X} + 1) & 0xFFFF)] << 8) | "
+            f"((uint32_t)mem[((cpu->dp + 0x{insn.operand:02X} + 2) & 0xFFFF)] << 16))"
+        )
+    if insn.mode is AddrMode.DP_IND_LONG_Y:
+        return (
+            f"(((uint32_t)mem[((cpu->dp + 0x{insn.operand:02X}) & 0xFFFF)] | "
+            f"((uint32_t)mem[((cpu->dp + 0x{insn.operand:02X} + 1) & 0xFFFF)] << 8) | "
+            f"((uint32_t)mem[((cpu->dp + 0x{insn.operand:02X} + 2) & 0xFFFF)] << 16)) + cpu->y)"
+        )
     raise TranspileError(f"no EA for {insn}")
 
 
@@ -772,6 +808,32 @@ def _emit_insn(insn: Instruction) -> str:
             "    cpu->p  = mem[cpu->sp & 0xFFFF];\n"
             "    cpu->sp = (cpu->sp + 3) & 0xFFFF;   /* discard PCL/PCH/PB */\n"
             "    return;\n"
+        )
+
+    # --- M1g: long jumps ---
+    if op == "JML":
+        return f"    goto L_{insn.operand};\n"
+    if op == "BRL":
+        return f"    goto L_{insn.operand};\n"
+
+    # --- M1g: block moves ---
+    if op in ("MVN", "MVP"):
+        src_bank = (insn.operand >> 8) & 0xFF
+        dst_bank = insn.operand & 0xFF
+        step = "+1" if op == "MVN" else "-1"
+        return (
+            "    {\n"
+            f"      cpu->db = 0x{dst_bank:02X};\n"
+            "      uint32_t _count = (uint32_t)cpu->a + 1;\n"
+            "      while (_count--) {\n"
+            f"        uint32_t _src = (0x{src_bank:02X} << 16) | (cpu->x & 0xFFFF);\n"
+            f"        uint32_t _dst = (0x{dst_bank:02X} << 16) | (cpu->y & 0xFFFF);\n"
+            "        mem[_dst & 0xFFFFFF] = mem[_src & 0xFFFFFF];\n"
+            f"        cpu->x = (cpu->x {step}) & 0xFFFF;\n"
+            f"        cpu->y = (cpu->y {step}) & 0xFFFF;\n"
+            "      }\n"
+            "      cpu->a = 0xFFFF;\n"
+            "    }\n"
         )
 
     raise TranspileError(f"unhandled opcode {op}")

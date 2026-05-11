@@ -513,3 +513,75 @@ def test_emit_rti(tmp_path):
     """)
     assert "cpu->p  = mem[cpu->sp & 0xFFFF];" in c
     assert "return;" in c
+
+
+# --- M1g: indirect / long addressing + JML/BRL + block moves ---
+def test_emit_lda_dp_ind(tmp_path):
+    c = _emit(tmp_path, """
+        ENTRY:
+            .A8
+            .X8
+            LDA.b ($20)
+            RTS
+    """)
+    # The DP_IND ea expression dereferences two bytes at $20/$21.
+    assert "cpu->dp + 0x20" in c
+
+
+def test_emit_lda_abs_long(tmp_path):
+    c = _emit(tmp_path, """
+        ENTRY:
+            .A8
+            .X8
+            LDA.l $C12345
+            RTS
+    """)
+    assert "0xC12345" in c
+
+
+def test_emit_jml_goto(tmp_path):
+    c = _emit(tmp_path, """
+        ENTRY:
+            .A8
+            .X8
+            JML.l FAR
+        FAR:
+            RTS
+    """)
+    assert "goto L_FAR;" in c
+
+
+def test_emit_brl_goto(tmp_path):
+    c = _emit(tmp_path, """
+        ENTRY:
+            .A8
+            .X8
+            BRL.b FAR
+        FAR:
+            RTS
+    """)
+    assert "goto L_FAR;" in c
+
+
+def test_emit_mvn(tmp_path):
+    c = _emit(tmp_path, """
+        ENTRY:
+            .A8
+            .X8
+            MVN $7E,$00
+            RTS
+    """)
+    assert "cpu->db = 0x00;" in c
+    assert "(0x7E << 16)" in c
+    assert "(cpu->x +1) & 0xFFFF" in c
+
+
+def test_emit_mvp(tmp_path):
+    c = _emit(tmp_path, """
+        ENTRY:
+            .A8
+            .X8
+            MVP $7E,$00
+            RTS
+    """)
+    assert "(cpu->x -1) & 0xFFFF" in c
