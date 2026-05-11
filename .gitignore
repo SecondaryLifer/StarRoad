@@ -1,0 +1,30 @@
+# User-supplied ROM and extracted assets — never commit Nintendo IP
+user/*
+!user/.gitkeep
+romfs/*
+!romfs/.gitkeep
+
+# devkitPro build output
+build/
+*.3dsx
+*.elf
+*.smdh
+*.cia
+*.map
+
+# Python venv and caches
+.venv/
+__pycache__/
+*.pyc
+.pytest_cache/
+
+# Generated transpiler output is regenerable; gitignore for now and
+# revisit when stable (M1+). Until then re-run `make transpile`.
+source/game/generated/*
+!source/game/generated/.gitkeep
+
+# Editor noise
+.vscode/
+.idea/
+*.swp
+.DS_Store
