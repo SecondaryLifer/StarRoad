@@ -112,6 +112,37 @@ void smrpg_fuse_tick(void) {
     }
 }
 
+/* M1q-trace: dispatch-fire counter so we can see on-device whether the
+ * lowered JMP (addr,x) switches actually run. Top-1 (table,entry,count)
+ * surfaces on the splash. We only track the single hottest pair to avoid
+ * a sort on every tick — replace if the new count exceeds the stored. */
+static uint32_t s_dispatch_total;
+static uint32_t s_dispatch_top_table;
+static int      s_dispatch_top_entry;
+static uint32_t s_dispatch_top_count;
+/* Per-table running counts for the slot we currently track. Reset when a
+ * different (table,entry) overtakes the leader. Cheap and good enough to
+ * confirm whether the decompressor is reaching its $FF terminator. */
+static uint32_t s_dispatch_cur_count;
+static uint32_t s_dispatch_cur_table;
+static int      s_dispatch_cur_entry = -1;
+
+void smrpg_dispatch_trace(uint32_t table, int entry) {
+    s_dispatch_total++;
+    if (table == s_dispatch_cur_table && entry == s_dispatch_cur_entry) {
+        s_dispatch_cur_count++;
+    } else {
+        s_dispatch_cur_table = table;
+        s_dispatch_cur_entry = entry;
+        s_dispatch_cur_count = 1;
+    }
+    if (s_dispatch_cur_count > s_dispatch_top_count) {
+        s_dispatch_top_table = table;
+        s_dispatch_top_entry = entry;
+        s_dispatch_top_count = s_dispatch_cur_count;
+    }
+}
+
 /* M2e-trace: record consecutive-read streaks. The boot's poll loop reads
  * the same address millions of times in a row; the address with the
  * longest run is almost certainly the flag it's waiting on. */
@@ -443,7 +474,7 @@ static void install_io_handlers(smrpg_bus_t *bus) {
 
 static void splash_init(void) {
     s_splash_buf = C2D_TextBufNew(2048);
-    C2D_TextParse(&s_splash_title, s_splash_buf, "SMRPG 3DS port -- M1q");
+    C2D_TextParse(&s_splash_title, s_splash_buf, "SMRPG 3DS port -- M1r");
     C2D_TextOptimize(&s_splash_title);
     C2D_TextParse(&s_splash_sub, s_splash_buf,
         "Boot path transpiled. Press A to run, START to exit.");
@@ -485,7 +516,7 @@ static void refresh_io_lines(void) {
         }
     }
     C2D_TextBufClear(s_splash_buf);
-    C2D_TextParse(&s_splash_title, s_splash_buf, "SMRPG 3DS port -- M1q");
+    C2D_TextParse(&s_splash_title, s_splash_buf, "SMRPG 3DS port -- M1r");
     C2D_TextOptimize(&s_splash_title);
     C2D_TextParse(&s_splash_sub, s_splash_buf,
         "Boot path transpiled. Press A to re-run, START to exit.");
@@ -613,12 +644,16 @@ static void refresh_live_status(void) {
                     | ((uint32_t)bus->ram[0x21] << 8)
                     | ((uint32_t)bus->ram[0x22] << 16);
     snprintf(s_status_buf, sizeof s_status_buf,
-        "B:%d %s Top-DP: $20=%lu (ptr=$%06lX)",
+        "B:%d %s ptr=$%06lX Disp:%lu top=$%06lX#%d x%lu",
         s_boot_runs,
         s_last_abort_was_fuse ? "FUSE" : (s_boot_runs ? "OK" : "-"),
-        (unsigned long)t_cnt[0],
-        (unsigned long)ptr_20);
+        (unsigned long)ptr_20,
+        (unsigned long)s_dispatch_total,
+        (unsigned long)s_dispatch_top_table,
+        s_dispatch_top_entry,
+        (unsigned long)s_dispatch_top_count);
     (void)t_idx;
+    (void)t_cnt;
 }
 
 int main(int argc, char **argv) {
@@ -691,6 +726,14 @@ int main(int argc, char **argv) {
             memset(s_reads_per_bank, 0, sizeof s_reads_per_bank);
             memset(s_reads_per_page_bank0, 0, sizeof s_reads_per_page_bank0);
             memset(s_reads_per_dp_byte, 0, sizeof s_reads_per_dp_byte);
+            /* M1q-trace: reset dispatch counters per boot run. */
+            s_dispatch_total = 0;
+            s_dispatch_top_table = 0;
+            s_dispatch_top_entry = -1;
+            s_dispatch_top_count = 0;
+            s_dispatch_cur_table = 0;
+            s_dispatch_cur_entry = -1;
+            s_dispatch_cur_count = 0;
             s_boot_armed = 1;
             if (setjmp(s_boot_abort_jmp) == 0) {
                 cpu816_reset(&cpu);

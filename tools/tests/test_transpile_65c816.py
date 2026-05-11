@@ -615,7 +615,8 @@ def test_emit_ldy_imm(tmp_path):
             LDY.b #$10
             RTS
     """)
-    assert "cpu->y = (cpu->y & 0xFF00) | (0x10);" in c
+    # M1r: 8-bit LDY zeros Y high byte (real 65c816 spec).
+    assert "cpu->y = (uint16_t)(0x10);" in c
 
 
 def test_emit_sty_dp(tmp_path):
@@ -627,6 +628,32 @@ def test_emit_sty_dp(tmp_path):
             RTS
     """)
     assert "smrpg_bus_write8(mem, ((cpu->dp + 0x20) & 0xFFFF), (uint8_t)cpu->y);" in c
+
+
+def test_m1r_8bit_tax_zeros_x_high_byte(tmp_path):
+    """M1r: 8-bit TAX writes (uint16_t)(cpu->a & 0xFF) so stale X high
+    bits can't poison subsequent indexed operations like the M1q
+    JMP (addr,x) dispatch switch."""
+    c = _emit(tmp_path, """
+        ENTRY:
+            .A8
+            .X8
+            TAX
+            RTS
+    """)
+    assert "cpu->x = (uint16_t)(cpu->a & 0xFF);" in c
+    assert "cpu->x & 0xFF00" not in c
+
+
+def test_m1r_8bit_ldx_zeros_x_high_byte(tmp_path):
+    c = _emit(tmp_path, """
+        ENTRY:
+            .A8
+            .X8
+            LDX.b #$05
+            RTS
+    """)
+    assert "cpu->x = (uint16_t)(0x05);" in c
 
 
 def test_emit_inx_dex(tmp_path):
@@ -728,11 +755,12 @@ def test_emit_routines_bulk_lowers_jmp_abs_ind_x_dispatch(tmp_path):
     from tools.transpile_65c816 import emit_routines_bulk
     c_path, _, _ = emit_routines_bulk(asm, "CODE_C00100", out)
     body = c_path.read_text()
-    # Stub gone; switch present; both handlers reachable.
+    # Stub gone; switch present; both handlers reachable. The M1q-trace
+    # hook bumps a runtime counter before each handler call.
     assert "M1h stub: JMP (addr,x) jump table" not in body
     assert "switch (cpu->x & 0xFFFF)" in body
-    assert "case 0: smrpg_CODE_C00200(cpu, mem); return;" in body
-    assert "case 2: smrpg_CODE_C00300(cpu, mem); return;" in body
+    assert "smrpg_dispatch_trace(0xC08376u, 0); smrpg_CODE_C00200(cpu, mem); return;" in body
+    assert "smrpg_dispatch_trace(0xC08376u, 1); smrpg_CODE_C00300(cpu, mem); return;" in body
     # Handlers got transpiled even though they're only reachable via the
     # indirect jump table.
     assert "void smrpg_CODE_C00200(" in body

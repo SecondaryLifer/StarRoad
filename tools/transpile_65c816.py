@@ -254,8 +254,11 @@ def _emit_insn(insn: Instruction, dispatch_tables: dict | None = None) -> str:
                 + _set_zn16("cpu->x")
             )
         v = f"0x{insn.operand:02X}" if insn.mode is AddrMode.IMM else f"smrpg_bus_read8(mem, {_ea(insn)})"
+        # M1r: 8-bit LDX forces the upper byte of X to zero on real 65c816.
+        # M1n pre-fix preserved it (`(cpu->x & 0xFF00) | ...`), which let
+        # stale high bits poison the M1q dispatch switch.
         return (
-            f"    cpu->x = (cpu->x & 0xFF00) | ({v});\n"
+            f"    cpu->x = (uint16_t)({v});\n"
             + _set_zn8("cpu->x")
         )
     if op == "STA":
@@ -301,8 +304,13 @@ def _emit_insn(insn: Instruction, dispatch_tables: dict | None = None) -> str:
         if handlers:
             cases = []
             for i, name in enumerate(handlers):
+                # M1q-trace: each dispatch hit ticks a runtime counter so
+                # we can see on-device whether the lowered switches are
+                # firing and which entries dominate.
                 cases.append(
-                    f"        case {i * 2}: smrpg_{name}(cpu, mem); return;\n"
+                    f"        case {i * 2}: "
+                    f"smrpg_dispatch_trace(0x{table_addr:06X}u, {i}); "
+                    f"smrpg_{name}(cpu, mem); return;\n"
                 )
             return (
                 f"    switch (cpu->x & 0xFFFF) {{\n"
@@ -716,13 +724,16 @@ def _emit_insn(insn: Instruction, dispatch_tables: dict | None = None) -> str:
     if op == "TAX":
         if insn.x_width == 16:
             return "    cpu->x = cpu->a;\n" + _set_zn16("cpu->x")
+        # M1r: 8-bit TAX zeros X high byte (real 65c816 spec).
         return (
-            "    cpu->x = (cpu->x & 0xFF00) | (cpu->a & 0xFF);\n"
+            "    cpu->x = (uint16_t)(cpu->a & 0xFF);\n"
             + _set_zn8("cpu->x")
         )
     if op == "TYA":
         if insn.a_width == 16:
             return "    cpu->a = cpu->y;\n" + _set_zn16("cpu->a")
+        # TYA: A high byte (B) is preserved on real 65c816 even in 8-bit
+        # accumulator mode, so the old emit is correct here.
         return (
             "    cpu->a = (cpu->a & 0xFF00) | (cpu->y & 0xFF);\n"
             + _set_zn8("cpu->a")
@@ -730,8 +741,9 @@ def _emit_insn(insn: Instruction, dispatch_tables: dict | None = None) -> str:
     if op == "TAY":
         if insn.x_width == 16:
             return "    cpu->y = cpu->a;\n" + _set_zn16("cpu->y")
+        # M1r: 8-bit TAY zeros Y high byte.
         return (
-            "    cpu->y = (cpu->y & 0xFF00) | (cpu->a & 0xFF);\n"
+            "    cpu->y = (uint16_t)(cpu->a & 0xFF);\n"
             + _set_zn8("cpu->y")
         )
     if op == "TXS":
@@ -746,15 +758,17 @@ def _emit_insn(insn: Instruction, dispatch_tables: dict | None = None) -> str:
     if op == "TXY":
         if insn.x_width == 16:
             return "    cpu->y = cpu->x;\n" + _set_zn16("cpu->y")
+        # M1r: 8-bit TXY zeros Y high byte.
         return (
-            "    cpu->y = (cpu->y & 0xFF00) | (cpu->x & 0xFF);\n"
+            "    cpu->y = (uint16_t)(cpu->x & 0xFF);\n"
             + _set_zn8("cpu->y")
         )
     if op == "TYX":
         if insn.x_width == 16:
             return "    cpu->x = cpu->y;\n" + _set_zn16("cpu->x")
+        # M1r: 8-bit TYX zeros X high byte.
         return (
-            "    cpu->x = (cpu->x & 0xFF00) | (cpu->y & 0xFF);\n"
+            "    cpu->x = (uint16_t)(cpu->y & 0xFF);\n"
             + _set_zn8("cpu->x")
         )
     if op == "TCD":
@@ -825,10 +839,11 @@ def _emit_insn(insn: Instruction, dispatch_tables: dict | None = None) -> str:
                 "      cpu->p = (cpu->p & ~0x82) | (_v == 0 ? 0x02 : 0)\n"
                 "             | ((_v & 0x8000) ? 0x80 : 0); }\n"
             )
+        # M1r: 8-bit PLX zeros X high byte.
         return (
             "    cpu->sp = (cpu->sp + 1) & 0xFFFF;\n"
             "    { uint8_t _v = smrpg_bus_read8(mem, cpu->sp & 0xFFFF);\n"
-            "      cpu->x = (cpu->x & 0xFF00) | _v;\n"
+            "      cpu->x = (uint16_t)_v;\n"
             "      cpu->p = (cpu->p & ~0x82) | (_v == 0 ? 0x02 : 0) | (_v & 0x80); }\n"
         )
     if op == "PHY":
@@ -855,10 +870,11 @@ def _emit_insn(insn: Instruction, dispatch_tables: dict | None = None) -> str:
                 "      cpu->p = (cpu->p & ~0x82) | (_v == 0 ? 0x02 : 0)\n"
                 "             | ((_v & 0x8000) ? 0x80 : 0); }\n"
             )
+        # M1r: 8-bit PLY zeros Y high byte.
         return (
             "    cpu->sp = (cpu->sp + 1) & 0xFFFF;\n"
             "    { uint8_t _v = smrpg_bus_read8(mem, cpu->sp & 0xFFFF);\n"
-            "      cpu->y = (cpu->y & 0xFF00) | _v;\n"
+            "      cpu->y = (uint16_t)_v;\n"
             "      cpu->p = (cpu->p & ~0x82) | (_v == 0 ? 0x02 : 0) | (_v & 0x80); }\n"
         )
     if op == "PEA":
@@ -1025,8 +1041,9 @@ def _emit_insn(insn: Instruction, dispatch_tables: dict | None = None) -> str:
                 + _set_zn16("cpu->y")
             )
         v = f"0x{insn.operand:02X}" if insn.mode is AddrMode.IMM else f"smrpg_bus_read8(mem, {_ea(insn)})"
+        # M1r: 8-bit LDY zeros Y high byte.
         return (
-            f"    cpu->y = (cpu->y & 0xFF00) | ({v});\n"
+            f"    cpu->y = (uint16_t)({v});\n"
             + _set_zn8("cpu->y")
         )
     if op == "STY":
@@ -1035,32 +1052,33 @@ def _emit_insn(insn: Instruction, dispatch_tables: dict | None = None) -> str:
         return f"    smrpg_bus_write8(mem, {_ea(insn)}, (uint8_t)cpu->y);\n"
 
     # --- M1h: index increments / decrements ---
+    # M1r: 8-bit INX/INY/DEX/DEY zero the high byte (real 65c816 spec).
     if op == "INX":
         if insn.x_width == 16:
             return "    cpu->x = (uint16_t)((cpu->x + 1) & 0xFFFF);\n" + _set_zn16("cpu->x")
         return (
-            "    cpu->x = (cpu->x & 0xFF00) | (((cpu->x + 1) & 0xFF));\n"
+            "    cpu->x = (uint16_t)((cpu->x + 1) & 0xFF);\n"
             + _set_zn8("cpu->x")
         )
     if op == "INY":
         if insn.x_width == 16:
             return "    cpu->y = (uint16_t)((cpu->y + 1) & 0xFFFF);\n" + _set_zn16("cpu->y")
         return (
-            "    cpu->y = (cpu->y & 0xFF00) | (((cpu->y + 1) & 0xFF));\n"
+            "    cpu->y = (uint16_t)((cpu->y + 1) & 0xFF);\n"
             + _set_zn8("cpu->y")
         )
     if op == "DEX":
         if insn.x_width == 16:
             return "    cpu->x = (uint16_t)((cpu->x - 1) & 0xFFFF);\n" + _set_zn16("cpu->x")
         return (
-            "    cpu->x = (cpu->x & 0xFF00) | (((cpu->x - 1) & 0xFF));\n"
+            "    cpu->x = (uint16_t)((cpu->x - 1) & 0xFF);\n"
             + _set_zn8("cpu->x")
         )
     if op == "DEY":
         if insn.x_width == 16:
             return "    cpu->y = (uint16_t)((cpu->y - 1) & 0xFFFF);\n" + _set_zn16("cpu->y")
         return (
-            "    cpu->y = (cpu->y & 0xFF00) | (((cpu->y - 1) & 0xFF));\n"
+            "    cpu->y = (uint16_t)((cpu->y - 1) & 0xFF);\n"
             + _set_zn8("cpu->y")
         )
 
@@ -1493,6 +1511,10 @@ def emit_routines_bulk(
         + "/* Per-function fuse — defined in source/main.c. Every generated\n"
         + " * routine calls this on entry to abort runaways. */\n"
         + "void smrpg_fuse_tick(void);\n"
+        + "/* M1q-trace: per-dispatch-site hit counter. Emitted at the head\n"
+        + " * of each lowered JMP (addr,x) switch case. The runtime keeps a\n"
+        + " * small cache of the hottest (table,entry) pairs for the splash. */\n"
+        + "void smrpg_dispatch_trace(uint32_t table, int entry);\n"
         + "\n"
         + "#endif\n"
     )
