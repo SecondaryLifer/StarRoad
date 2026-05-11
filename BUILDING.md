@@ -4,22 +4,42 @@
 
 ### 1. devkitPro toolchain (for the 3DS cross-compile)
 
-**Arch / CachyOS:**
+**Arch / CachyOS** (uses the AUR — `apt.devkitpro.org` is for Debian-based distros only):
+
 ```bash
-curl https://apt.devkitpro.org/install-devkitpro-pacman | sudo bash
+# 1. Install devkitPro's pacman wrapper via AUR (paru, yay, or manual makepkg)
+paru -S devkitpro-keyring devkitpro-pacman
+
+# 2. Sync the devkitPro repos
+sudo dkp-pacman -Sy
+
+# 3. Install the full 3DS dev group (compiler, libctru, citro2d/3d, makerom, bannertool)
 sudo dkp-pacman -S 3ds-dev
 ```
 
-Then add to your shell rc (`~/.bashrc`, `~/.config/fish/config.fish`, etc.):
+Then add to your shell rc:
+
+**bash / zsh** (`~/.bashrc` or `~/.zshrc`):
 ```bash
 export DEVKITPRO=/opt/devkitpro
 export DEVKITARM=$DEVKITPRO/devkitARM
 export PATH=$DEVKITPRO/tools/bin:$DEVKITARM/bin:$PATH
 ```
 
+**fish** (`~/.config/fish/config.fish`):
+```fish
+set -x DEVKITPRO /opt/devkitpro
+set -x DEVKITARM $DEVKITPRO/devkitARM
+set -x PATH $DEVKITPRO/tools/bin $DEVKITARM/bin $PATH
+```
+
 **Other platforms:** see https://devkitpro.org/wiki/Getting_Started
 
-Verify with: `arm-none-eabi-gcc --version`
+Verify with:
+```bash
+arm-none-eabi-gcc --version
+which makerom bannertool
+```
 
 ### 2. Python 3 + pytest (for host-side tooling)
 
