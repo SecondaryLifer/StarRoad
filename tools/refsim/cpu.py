@@ -89,6 +89,13 @@ def _effective_addr(insn: Instruction, cpu: "CpuState") -> int:
         return (cpu.dp + insn.operand) & 0xFFFF
     if insn.mode is AddrMode.ABS:
         return ((cpu.db << 16) | insn.operand) & 0xFFFFFF
+    if insn.mode is AddrMode.DP_X:
+        return (cpu.dp + insn.operand + cpu.x) & 0xFFFF
+    if insn.mode is AddrMode.ABS_X:
+        # 65c816 ABS,X wraps within the current data bank.
+        return (cpu.db << 16) | ((insn.operand + cpu.x) & 0xFFFF)
+    if insn.mode is AddrMode.ABS_Y:
+        return (cpu.db << 16) | ((insn.operand + cpu.y) & 0xFFFF)
     raise RuntimeError(f"effective addr undefined for {insn}")
 
 

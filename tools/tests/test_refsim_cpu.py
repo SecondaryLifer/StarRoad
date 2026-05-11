@@ -378,3 +378,60 @@ def test_run_eor_inverts_with_ff() -> None:
         Instruction("RTS", AddrMode.IMPLIED, None),
     ])
     assert cpu.a == 0x55
+
+
+# --- M1c: indexed modes ---------------------------------------------------
+def test_run_lda_dp_x_reads_indexed() -> None:
+    from tools.refsim.cpu import CpuState, run
+    from tools.refsim.memory import Memory
+    from tools.refsim.decoder import AddrMode, Instruction
+    cpu = CpuState(x=0x03)
+    mem = Memory()
+    mem.write8(0x0010 + 0x03, 0x99)
+    run(cpu, mem, [
+        Instruction("LDA", AddrMode.DP_X, 0x10),
+        Instruction("RTS", AddrMode.IMPLIED, None),
+    ], {})
+    assert (cpu.a & 0xFF) == 0x99
+
+
+def test_run_lda_abs_x_reads_indexed() -> None:
+    from tools.refsim.cpu import CpuState, run
+    from tools.refsim.memory import Memory
+    from tools.refsim.decoder import AddrMode, Instruction
+    cpu = CpuState(x=0x10)
+    mem = Memory()
+    mem.write8(0x2000 + 0x10, 0xAA)
+    run(cpu, mem, [
+        Instruction("LDA", AddrMode.ABS_X, 0x2000),
+        Instruction("RTS", AddrMode.IMPLIED, None),
+    ], {})
+    assert (cpu.a & 0xFF) == 0xAA
+
+
+def test_run_lda_abs_y_reads_indexed() -> None:
+    from tools.refsim.cpu import CpuState, run
+    from tools.refsim.memory import Memory
+    from tools.refsim.decoder import AddrMode, Instruction
+    cpu = CpuState(y=0x05)
+    mem = Memory()
+    mem.write8(0x3000 + 0x05, 0xBB)
+    run(cpu, mem, [
+        Instruction("LDA", AddrMode.ABS_Y, 0x3000),
+        Instruction("RTS", AddrMode.IMPLIED, None),
+    ], {})
+    assert (cpu.a & 0xFF) == 0xBB
+
+
+def test_run_sta_dp_x_writes_indexed() -> None:
+    from tools.refsim.cpu import CpuState, run
+    from tools.refsim.memory import Memory
+    from tools.refsim.decoder import AddrMode, Instruction
+    cpu = CpuState(x=0x02)
+    mem = Memory()
+    run(cpu, mem, [
+        Instruction("LDA", AddrMode.IMM, 0x77),
+        Instruction("STA", AddrMode.DP_X, 0x40),
+        Instruction("RTS", AddrMode.IMPLIED, None),
+    ], {})
+    assert mem.read8(0x40 + 0x02) == 0x77
