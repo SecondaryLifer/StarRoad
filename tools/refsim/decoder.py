@@ -521,12 +521,15 @@ _BLOCK_MOVE_RE = re.compile(
 
 def _try_parse_m1g(line: str) -> Instruction | None:
     # M1h: JMP (addr,x) -- numeric or label form.
+    # M1q: label form now resolves via _resolve_label_address (M1o)
+    # so the bulk emitter can pick the dispatch table out of the asm.
     m = _JMP_ABS_IND_X_RE.match(line)
     if m:
         op, _size, target = m.groups()
         if all(c in "0123456789ABCDEFabcdef" for c in target):
             return Instruction(op, AddrMode.ABS_IND_X, int(target, 16))
-        return Instruction(op, AddrMode.ABS_IND_X, 0)   # label form, defer
+        resolved = _resolve_label_address(target)
+        return Instruction(op, AddrMode.ABS_IND_X, resolved if resolved is not None else 0)
 
     m = _BLOCK_MOVE_RE.match(line)
     if m:

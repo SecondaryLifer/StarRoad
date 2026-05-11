@@ -686,6 +686,8 @@ def test_emit_xba(tmp_path):
 
 
 def test_emit_jmp_abs_ind_x_emits_stub(tmp_path):
+    """Single-routine emit has no dispatch_tables context, so the
+    M1h return-stub is still the correct fallback."""
     c = _emit(tmp_path, """
         ENTRY:
             .A8
@@ -693,6 +695,48 @@ def test_emit_jmp_abs_ind_x_emits_stub(tmp_path):
             JMP.w (DATA_C08376,x)
     """)
     assert "M1h stub: JMP (addr,x) jump table" in c
+
+
+def test_emit_routines_bulk_lowers_jmp_abs_ind_x_dispatch(tmp_path):
+    """M1q: bulk emit picks the dispatch table out of the asm and
+    lowers JMP (DATA_xxx,x) into a real C switch instead of returning."""
+    asm = tmp_path / "t.asm"
+    asm.write_text(textwrap.dedent("""
+        CODE_C00100:
+            .A8
+            .X8
+            JMP.w (DATA_C08376,x)
+
+        DATA_C08376:
+            dw CODE_C00200
+            dw CODE_C00300
+
+        CODE_C00200:
+            .A8
+            .X8
+            LDA.b #$AA
+            RTS
+
+        CODE_C00300:
+            .A8
+            .X8
+            LDA.b #$BB
+            RTS
+    """).lstrip())
+    out = tmp_path / "out"
+    out.mkdir()
+    from tools.transpile_65c816 import emit_routines_bulk
+    c_path, _, _ = emit_routines_bulk(asm, "CODE_C00100", out)
+    body = c_path.read_text()
+    # Stub gone; switch present; both handlers reachable.
+    assert "M1h stub: JMP (addr,x) jump table" not in body
+    assert "switch (cpu->x & 0xFFFF)" in body
+    assert "case 0: smrpg_CODE_C00200(cpu, mem); return;" in body
+    assert "case 2: smrpg_CODE_C00300(cpu, mem); return;" in body
+    # Handlers got transpiled even though they're only reachable via the
+    # indirect jump table.
+    assert "void smrpg_CODE_C00200(" in body
+    assert "void smrpg_CODE_C00300(" in body
 
 
 # --- M1j ---

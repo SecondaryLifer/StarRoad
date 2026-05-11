@@ -517,10 +517,9 @@ def test_decoder_accepts_jmp_abs_indirect_x_label(tmp_path):
     insns, _, _ = decode_routine_with_labels(src, "ENTRY")
     assert insns[0].opcode == "JMP"
     assert insns[0].mode is AddrMode.ABS_IND_X
-    # JMP (addr,x) is a stub that doesn't run through _LABEL_MEM_RE -- this
-    # path still resolves the label name to 0 since the ABS_IND_X parser
-    # routes through _INSN_RE / _JMP_ABS_IND_X_RE, not _LABEL_MEM_RE.
-    assert insns[0].operand == 0
+    # M1q: ABS_IND_X label form now resolves via _resolve_label_address so
+    # the bulk emitter can look up the dispatch table at this address.
+    assert insns[0].operand == 0xC08376
 
 
 # --- M1i: routine terminators + data-line tolerance + broader symbols -----

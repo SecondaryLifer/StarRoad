@@ -226,7 +226,7 @@ def _set_zn16(value_expr: str) -> str:
     )
 
 
-def _emit_insn(insn: Instruction) -> str:
+def _emit_insn(insn: Instruction, dispatch_tables: dict | None = None) -> str:
     op = insn.opcode
     if op == "LDA":
         if insn.a_width == 16:
@@ -291,6 +291,26 @@ def _emit_insn(insn: Instruction) -> str:
             return f"    return; /* M1m stub: BRA {insn.mode.name} (no label target) */\n"
         return f"    smrpg_fuse_tick(); goto L_{insn.operand};\n"
     if op == "JMP" and insn.mode is AddrMode.ABS_IND_X:
+        # M1q: lower to a real switch dispatch when the operand is a known
+        # data-table of `dw CODE_xxx` entries. X holds the byte offset
+        # (the asm does ASL before TAX), so cases are 0, 2, 4, ... .
+        # When the table isn't in dispatch_tables (numeric stub, unknown
+        # label, or non-CODE entries), fall back to the M1h return-stub.
+        table_addr = insn.operand if isinstance(insn.operand, int) else 0
+        handlers = (dispatch_tables or {}).get(table_addr) if table_addr else None
+        if handlers:
+            cases = []
+            for i, name in enumerate(handlers):
+                cases.append(
+                    f"        case {i * 2}: smrpg_{name}(cpu, mem); return;\n"
+                )
+            return (
+                f"    switch (cpu->x & 0xFFFF) {{\n"
+                + "".join(cases)
+                + f"        default: return; /* M1q: out-of-range "
+                f"JMP (${table_addr:06X},x) */\n"
+                + "    }\n"
+            )
         return "    return; /* M1h stub: JMP (addr,x) jump table */\n"
     if op == "JMP":
         if insn.mode is not AddrMode.LABEL:
@@ -1183,13 +1203,67 @@ def emit_routine(asm_path: Path, label: str, out_dir: Path) -> tuple[Path, Path]
     return c_path, h_path
 
 
+# --- M1q: dispatch-table scanner ------------------------------------------
+# Walks an asar disassembly file and extracts every `DATA_XXXXXX:` label
+# whose body is a contiguous run of `dw CODE_YYY` entries. Returns
+# `{table_addr: [handler_name, ...]}` keyed by the table's 24-bit ROM
+# address. Used by _emit_insn(JMP_ABS_IND_X) to lower indexed-indirect
+# jumps into real C switch dispatches.
+_DATA_LABEL_RE = re.compile(r"^(DATA_([0-9A-Fa-f]{6})):\s*$")
+_DW_CODE_RE    = re.compile(r"^\s*dw\s+([A-Za-z_][A-Za-z0-9_]*(?:\s*,\s*[A-Za-z_][A-Za-z0-9_]*)*)\s*$")
+
+
+def _scan_dispatch_tables(asm_text: str) -> dict[int, list[str]]:
+    tables: dict[int, list[str]] = {}
+    cur_addr: int | None = None
+    cur_handlers: list[str] = []
+
+    def flush():
+        nonlocal cur_addr, cur_handlers
+        if cur_addr is not None and cur_handlers:
+            tables[cur_addr] = cur_handlers
+        cur_addr = None
+        cur_handlers = []
+
+    for raw in asm_text.splitlines():
+        line = raw.split(";", 1)[0].rstrip()
+        if not line.strip():
+            continue
+        m = _DATA_LABEL_RE.match(line)
+        if m:
+            flush()
+            cur_addr = int(m.group(2), 16)
+            continue
+        if cur_addr is None:
+            continue
+        mdw = _DW_CODE_RE.match(line)
+        if mdw:
+            for tok in mdw.group(1).split(","):
+                name = tok.strip()
+                # Only `CODE_*` entries are real handler labels we can call.
+                # Mixed tables (CODE_ + other labels + raw values) get
+                # truncated at the first non-CODE entry, so dispatch into
+                # those misses falls through to the M1h stub.
+                if not name.startswith("CODE_"):
+                    flush()
+                    break
+                cur_handlers.append(name)
+            else:
+                continue
+            continue
+        # Any other line (data byte, blank macro, code label) ends the run.
+        flush()
+    flush()
+    return tables
+
+
 # --- M1m: bulk emitter ----------------------------------------------------
 def emit_routines_bulk(
     asm_path: Path,
     entry_label: str,
     out_dir: Path,
     *,
-    max_routines: int = 5000,
+    max_routines: int = 20000,
 ) -> tuple[Path, Path, dict]:
     """Bulk-transpile every routine reachable from *entry_label*.
 
@@ -1210,6 +1284,13 @@ def emit_routines_bulk(
         raise TranspileError(
             f"entry label {entry_label!r} is not a valid C identifier"
         )
+
+    # M1q: pre-scan the asm for dispatch tables (DATA_xxx of dw CODE_yyy
+    # entries). Used at emit time to lower JMP (addr,x) into a real
+    # switch instead of the M1h return-stub. Also lets BFS reach every
+    # handler that's only referenced via an indirect jump table.
+    asm_text = asm_path.read_text(encoding="utf-8", errors="replace")
+    dispatch_tables = _scan_dispatch_tables(asm_text)
 
     # First pass: BFS the call graph to discover every reachable routine.
     visited: set[str] = set()
@@ -1265,6 +1346,16 @@ def emit_routines_bulk(
             elif (ins.opcode in ("JSR", "JSL")
                     and isinstance(ins.operand, int)):
                 numeric_call_stubs.add(str(ins.operand))
+            # M1q: JMP (addr,x) into a known dispatch table — enqueue every
+            # handler so they get transpiled and the switch lowering can
+            # actually call them.
+            elif (ins.opcode == "JMP"
+                    and ins.mode is AddrMode.ABS_IND_X
+                    and isinstance(ins.operand, int)
+                    and ins.operand in dispatch_tables):
+                for handler in dispatch_tables[ins.operand]:
+                    if handler not in visited:
+                        queue.append(handler)
 
     # Second pass: emit C for everything we have parsed.
     out_dir.mkdir(parents=True, exist_ok=True)
@@ -1319,7 +1410,7 @@ def emit_routines_bulk(
                 if idx in pos_to_label:
                     body_parts.append(f"L_{pos_to_label[idx]}:\n")
                 try:
-                    body_parts.append(_emit_insn(ins))
+                    body_parts.append(_emit_insn(ins, dispatch_tables))
                 except TranspileError as e:
                     body_parts.append(
                         f"    /* M1m: unhandled insn: {e} */\n"
