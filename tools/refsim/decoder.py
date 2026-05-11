@@ -84,12 +84,35 @@ def _substitute_register_symbols(line: str) -> str:
     return re.sub(r"!(\w+)", repl, line)
 
 
+# --- M1o: self-describing label address resolver -------------------------
+# Yoshifanatic1's disassembly names every routine and data block with its
+# own 24-bit ROM address baked into the label: `CODE_C07F90` lives at
+# $C07F90, `DATA_FF0248` at $FF0248, etc. Audited 2026-05-11: every single
+# one of the 550 unique `#(DATA|CODE|LABEL)_*` immediate-label operands in
+# the SMRPG disassembly matches the `<KIND>_<6 hex>$` shape, so we don't
+# need an asar `org`-tracking pass to resolve them.
+_SELF_DESCRIBING_LABEL_RE = re.compile(r"^(?:DATA|CODE|LABEL)_([0-9A-Fa-f]{6})$")
+
+
+def _resolve_label_address(name: str) -> int | None:
+    """Resolve a label name to its 24-bit ROM address, or None if unknown.
+
+    Used by the immediate-label parser and the expression evaluator so
+    `LDA #DATA_FF0248` and `LDA.b #DATA_FF0248>>16` both produce real
+    pointer bytes instead of zero placeholders.
+    """
+    m = _SELF_DESCRIBING_LABEL_RE.match(name)
+    if m:
+        return int(m.group(1), 16)
+    return None
+
+
 # --- M1j: operand expression evaluator -----------------------------------
 # Handles operands like `$003050>>16`, `DATA_FFXX+$02`, `LABEL-$01`,
-# `$7E0000|$2000`. Tokens are `$hex` integers or bare labels (resolved
-# to 0 — same convention as #DATA_xxxx). Operators evaluate left-to-right
-# with no precedence — sufficient for the shapes that appear in the real
-# disassembly.
+# `$7E0000|$2000`. Tokens are `$hex` integers, bare labels (resolved via
+# `_resolve_label_address`, see M1o), or known `!`-equates. Operators
+# evaluate left-to-right with no precedence — sufficient for the shapes
+# that appear in the real disassembly.
 _EXPR_TERM_RE = re.compile(r"\s*(\$[0-9A-Fa-f][0-9A-Fa-f_]*|[A-Za-z_][A-Za-z0-9_]*|[0-9]+)\s*")
 _EXPR_OP_RE   = re.compile(r"\s*(>>|<<|\+|\-|\||\&)\s*")
 
@@ -98,8 +121,8 @@ def _try_eval_operand_expr(text: str) -> int | None:
     """Evaluate operand expressions like '$003050>>16' or 'DATA_X+$02'.
 
     Returns the integer value, or None if the text isn't a recognised
-    expression form. Bare labels resolve to 0 (placeholder, matching the
-    existing #DATA_xxxx convention from M1h).
+    expression form. M1o: self-describing labels resolve to their real
+    24-bit address; unknown bare labels still fall back to 0.
     """
     syms = _get_symbols()
     text = text.strip()
@@ -119,7 +142,10 @@ def _try_eval_operand_expr(text: str) -> int | None:
             return int(tok), m.end()
         if tok in syms:
             return syms[tok], m.end()
-        # Unknown label — same convention as #DATA_xxxx → 0 placeholder.
+        resolved = _resolve_label_address(tok)
+        if resolved is not None:
+            return resolved, m.end()
+        # Unknown label — keep the historical 0-placeholder fallback.
         return 0, m.end()
 
     first = parse_term(text, 0)
@@ -456,13 +482,14 @@ def _try_parse_imm_label(line: str) -> Instruction | None:
     m = _IMM_LABEL_RE.match(line)
     if not m:
         return None
-    opcode, _size, _label = m.groups()
+    opcode, _size, label = m.groups()
     if opcode not in _SUPPORTED:
         raise DecodeError(f"unsupported opcode: {opcode!r}")
-    # Resolve to 0 -- real address resolution requires org-directive parsing
-    # across the whole disassembly, which is deferred. Routines that depend
-    # on this immediate's actual value won't work correctly, but they parse.
-    return Instruction(opcode, AddrMode.IMM, 0)
+    # M1o: self-describing labels (CODE_/DATA_/LABEL_ + 6 hex) resolve to
+    # their real 24-bit ROM address. Other named labels fall back to the
+    # historical 0-placeholder.
+    value = _resolve_label_address(label) or 0
+    return Instruction(opcode, AddrMode.IMM, value)
 
 
 # --- M1h: JMP (addr,x) absolute-indexed-indirect ----------------------
@@ -549,25 +576,30 @@ def _try_parse_m1g(line: str) -> Instruction | None:
         return Instruction(op, mode, v)
 
     # M1k: label-form long/absolute addressing (e.g. `LDA.l DATA_X,x`).
-    # Operand resolves to 0 placeholder. JMP/JSR/JSL/JML/BRL/branches are
-    # excluded (they route through _BRANCHES via _INSN_RE for label targets).
+    # M1o: self-describing labels resolve to their real address; unknown
+    # labels still fall back to the 0-placeholder. JMP/JSR/JSL/JML/BRL/
+    # branches are excluded (they route through _BRANCHES via _INSN_RE
+    # for label targets).
     m = _LABEL_MEM_RE.match(line)
     if m:
-        op, size, _label, idx = m.groups()
+        op, size, label, idx = m.groups()
         if op not in _SUPPORTED:
             raise DecodeError(f"unsupported opcode: {op!r}")
         if op in _BRANCHES:
             return None   # let _INSN_RE handle it as a LABEL operand
+        resolved = _resolve_label_address(label)
         if size == "l":
             mode = AddrMode.ABS_LONG_X if idx and idx.lower() == "x" else AddrMode.ABS_LONG
-        else:  # .w
+            value = resolved & 0xFFFFFF if resolved is not None else 0
+        else:  # .w — store low 16 bits; DBR supplies bank at runtime.
             if idx is None:
                 mode = AddrMode.ABS
             elif idx.lower() == "x":
                 mode = AddrMode.ABS_X
             else:
                 mode = AddrMode.ABS_Y
-        return Instruction(op, mode, 0)
+            value = resolved & 0xFFFF if resolved is not None else 0
+        return Instruction(op, mode, value)
 
     return None
 

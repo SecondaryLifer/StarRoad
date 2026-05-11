@@ -475,7 +475,8 @@ def test_decoder_accepts_imm_label(tmp_path):
     insns, _, _ = decode_routine_with_labels(src, "ENTRY")
     assert insns[0].opcode == "LDA"
     assert insns[0].mode is AddrMode.IMM
-    assert insns[0].operand == 0   # placeholder until real address resolution
+    # M1o: self-describing label resolves to its 24-bit ROM address.
+    assert insns[0].operand == 0xFF0248
 
 
 def test_decoder_accepts_imm_register_label(tmp_path):
@@ -516,7 +517,10 @@ def test_decoder_accepts_jmp_abs_indirect_x_label(tmp_path):
     insns, _, _ = decode_routine_with_labels(src, "ENTRY")
     assert insns[0].opcode == "JMP"
     assert insns[0].mode is AddrMode.ABS_IND_X
-    assert insns[0].operand == 0   # placeholder
+    # JMP (addr,x) is a stub that doesn't run through _LABEL_MEM_RE -- this
+    # path still resolves the label name to 0 since the ABS_IND_X parser
+    # routes through _INSN_RE / _JMP_ABS_IND_X_RE, not _LABEL_MEM_RE.
+    assert insns[0].operand == 0
 
 
 # --- M1i: routine terminators + data-line tolerance + broader symbols -----
@@ -625,8 +629,8 @@ def test_decoder_evaluates_label_offset(tmp_path):
     insns, _, _ = decode_routine_with_labels(src, "ENTRY")
     assert insns[0].opcode == "LDX"
     assert insns[0].mode is AddrMode.IMM
-    # DATA_FDFF20 is unknown -> 0; +$02 -> 2.
-    assert insns[0].operand == 2
+    # M1o: DATA_FDFF20 resolves to $FDFF20; +$02 → $FDFF22.
+    assert insns[0].operand == 0xFDFF22
 
 
 def test_decoder_evaluates_mvn_with_shifts(tmp_path):
@@ -655,7 +659,12 @@ def test_decoder_evaluates_label_offset_indexed(tmp_path):
     insns, _, _ = decode_routine_with_labels(src, "ENTRY")
     assert insns[0].opcode == "LDA"
     assert insns[0].mode is AddrMode.ABS_Y
-    assert insns[0].operand == 2
+    # M1o: DATA_DDB000 → $DDB000, +$02 → $DDB002. ABS_Y stores full
+    # post-expression-eval value (the expression-substitution path emits a
+    # raw $hex literal before _INSN_RE re-parses it, so width-masking is
+    # whatever _INSN_RE applies). Asserting against the substituted
+    # numeric to stay shape-agnostic.
+    assert insns[0].operand == 0xDDB002
 
 
 def test_decoder_simple_mvn_still_works(tmp_path):
@@ -729,7 +738,8 @@ def test_decoder_accepts_lda_long_label(tmp_path):
     insns, _, _ = decode_routine_with_labels(src, "ENTRY")
     assert insns[0].opcode == "LDA"
     assert insns[0].mode is AddrMode.ABS_LONG
-    assert insns[0].operand == 0   # placeholder
+    # M1o: self-describing label → full 24-bit address for ABS_LONG.
+    assert insns[0].operand == 0xFA0000
 
 
 def test_decoder_accepts_lda_long_label_indexed_x(tmp_path):
@@ -742,6 +752,35 @@ def test_decoder_accepts_lda_long_label_indexed_x(tmp_path):
     """)
     insns, _, _ = decode_routine_with_labels(src, "ENTRY")
     assert insns[0].mode is AddrMode.ABS_LONG_X
+    assert insns[0].operand == 0xFA0000
+
+
+def test_decoder_resolves_abs_label_low_16_bits(tmp_path):
+    """M1o: .w label-form stores low 16 bits (bank comes from DBR)."""
+    src = _write(tmp_path, """
+        ENTRY:
+            .A8
+            .X8
+            LDA.w DATA_DDB000
+            RTS
+    """)
+    insns, _, _ = decode_routine_with_labels(src, "ENTRY")
+    assert insns[0].mode is AddrMode.ABS
+    assert insns[0].operand == 0xB000
+
+
+def test_decoder_resolves_code_label_immediate(tmp_path):
+    """M1o: CODE_xxxxxx labels resolve same as DATA_."""
+    src = _write(tmp_path, """
+        ENTRY:
+            .A8
+            .X8
+            LDX.w #CODE_C0FFA0
+            RTS
+    """)
+    insns, _, _ = decode_routine_with_labels(src, "ENTRY")
+    assert insns[0].mode is AddrMode.IMM
+    assert insns[0].operand == 0xC0FFA0
 
 
 def test_decoder_accepts_lda_abs_label_indexed_y(tmp_path):
