@@ -30,9 +30,9 @@ void party_panel_fini(void) {
 }
 
 void party_panel_draw(C3D_RenderTarget *target) {
-    static const u32 clear_colour = C2D_Color32(0x10, 0x10, 0x18, 0xFF);
-    static const u32 white        = C2D_Color32(0xFF, 0xFF, 0xFF, 0xFF);
-    static const u32 dim          = C2D_Color32(0xAA, 0xAA, 0xB0, 0xFF);
+    const u32 clear_colour = C2D_Color32(0x10, 0x10, 0x18, 0xFF);
+    const u32 white        = C2D_Color32(0xFF, 0xFF, 0xFF, 0xFF);
+    const u32 dim          = C2D_Color32(0xAA, 0xAA, 0xB0, 0xFF);
 
     C2D_TargetClear(target, clear_colour);
     C2D_SceneBegin(target);

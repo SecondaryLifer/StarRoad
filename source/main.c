@@ -35,9 +35,9 @@ static void splash_fini(void) {
 }
 
 static void splash_draw(C3D_RenderTarget *top) {
-    static const u32 bg    = C2D_Color32(0x08, 0x08, 0x10, 0xFF);
-    static const u32 white = C2D_Color32(0xFF, 0xFF, 0xFF, 0xFF);
-    static const u32 dim   = C2D_Color32(0xAA, 0xAA, 0xB0, 0xFF);
+    const u32 bg    = C2D_Color32(0x08, 0x08, 0x10, 0xFF);
+    const u32 white = C2D_Color32(0xFF, 0xFF, 0xFF, 0xFF);
+    const u32 dim   = C2D_Color32(0xAA, 0xAA, 0xB0, 0xFF);
 
     C2D_TargetClear(top, bg);
     C2D_SceneBegin(top);
