@@ -74,6 +74,16 @@ class _Halt(Exception):
     """Raised by RTS to unwind the run loop."""
 
 
+def _push8(cpu: "CpuState", mem: Memory, val: int) -> None:
+    mem.write8(cpu.sp & 0xFFFF, val & 0xFF)
+    cpu.sp = (cpu.sp - 1) & 0xFFFF
+
+
+def _pull8(cpu: "CpuState", mem: Memory) -> int:
+    cpu.sp = (cpu.sp + 1) & 0xFFFF
+    return mem.read8(cpu.sp & 0xFFFF)
+
+
 def _effective_addr(insn: Instruction, cpu: "CpuState") -> int:
     if insn.mode is AddrMode.DP:
         return (cpu.dp + insn.operand) & 0xFFFF
@@ -133,6 +143,21 @@ def execute(insn: Instruction, cpu: "CpuState", mem: Memory,
         return labels[insn.operand] if not cpu.flag_z else None
     if op == "JMP":
         return labels[insn.operand]
+
+    if op == "PHA":
+        _push8(cpu, mem, cpu.a & 0xFF)
+        return None
+    if op == "PLA":
+        v = _pull8(cpu, mem)
+        cpu.a = (cpu.a & 0xFF00) | v
+        cpu.set_zn(v, 8)
+        return None
+    if op == "PHP":
+        _push8(cpu, mem, cpu.p)
+        return None
+    if op == "PLP":
+        cpu.p = _pull8(cpu, mem)
+        return None
 
     if op == "RTS":
         raise _Halt

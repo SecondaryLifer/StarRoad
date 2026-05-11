@@ -1,6 +1,8 @@
 """Tests for tools/refsim/cpu.py."""
 from __future__ import annotations
 
+import pytest
+
 from tools.refsim.cpu import CpuState
 
 
@@ -205,3 +207,62 @@ def test_run_bne_not_taken_when_zero() -> None:
     mem = Memory()
     run(cpu, mem, insns, {"SKIP": 3})
     assert cpu.a == 0xFF
+
+
+# --- M1b: stack -----------------------------------------------------------
+def _run_one(insns, *, initial_a=0, initial_p=0x34):
+    from tools.refsim.cpu import CpuState, run
+    from tools.refsim.memory import Memory
+    cpu = CpuState(a=initial_a, p=initial_p)
+    mem = Memory()
+    run(cpu, mem, insns, {})
+    return cpu
+
+
+def test_run_pha_pla_round_trip() -> None:
+    from tools.refsim.cpu import CpuState, run
+    from tools.refsim.memory import Memory
+    from tools.refsim.decoder import AddrMode, Instruction
+    cpu = CpuState()
+    mem = Memory()
+    sp0 = cpu.sp
+    run(cpu, mem, [
+        Instruction("LDA", AddrMode.IMM, 0x55),
+        Instruction("PHA", AddrMode.IMPLIED, None),
+        Instruction("LDA", AddrMode.IMM, 0x00),
+        Instruction("PLA", AddrMode.IMPLIED, None),
+        Instruction("RTS", AddrMode.IMPLIED, None),
+    ], {})
+    assert cpu.a == 0x55
+    assert cpu.sp == sp0   # balanced push/pull
+
+
+def test_run_pha_decrements_sp_and_writes_stack() -> None:
+    from tools.refsim.cpu import CpuState, run
+    from tools.refsim.memory import Memory
+    from tools.refsim.decoder import AddrMode, Instruction
+    cpu = CpuState()
+    mem = Memory()
+    sp0 = cpu.sp
+    run(cpu, mem, [
+        Instruction("LDA", AddrMode.IMM, 0xAB),
+        Instruction("PHA", AddrMode.IMPLIED, None),
+        Instruction("RTS", AddrMode.IMPLIED, None),
+    ], {})
+    assert mem.read8(sp0) == 0xAB
+    assert cpu.sp == (sp0 - 1) & 0xFFFF
+
+
+def test_run_php_plp_round_trip() -> None:
+    from tools.refsim.cpu import CpuState, run
+    from tools.refsim.memory import Memory
+    from tools.refsim.decoder import AddrMode, Instruction
+    cpu = CpuState(p=0x80)   # N=1, all else 0
+    mem = Memory()
+    run(cpu, mem, [
+        Instruction("PHP", AddrMode.IMPLIED, None),
+        Instruction("LDA", AddrMode.IMM, 0x00),   # sets Z=1, clobbers P
+        Instruction("PLP", AddrMode.IMPLIED, None),
+        Instruction("RTS", AddrMode.IMPLIED, None),
+    ], {})
+    assert cpu.p == 0x80
