@@ -6,9 +6,11 @@ from pathlib import Path
 
 import pytest
 
+from tools.refsim.decoder import AddrMode, Instruction
 from tools.transpile_65c816 import (
     Label,
     TranspileError,
+    _emit_insn,
     emit_routine,
     parse_first_label,
 )
@@ -300,3 +302,28 @@ def test_emit_rep_sep(tmp_path):
     """)
     assert "cpu->p &= ~0x30" in c
     assert "cpu->p |= 0x20" in c
+
+
+def test_emit_lda_imm_16bit_when_tagged():
+    ins = Instruction("LDA", AddrMode.IMM, 0x1234, a_width=16)
+    c = _emit_insn(ins)
+    assert "0x1234" in c
+    assert "cpu->a = 0x1234" in c or "cpu->a = (uint16_t)0x1234" in c
+
+
+def test_emit_sta_dp_16bit_uses_store16():
+    ins = Instruction("STA", AddrMode.DP, 0x10, a_width=16)
+    c = _emit_insn(ins)
+    assert "STORE16" in c
+
+
+def test_emit_lda_dp_16bit_uses_load16():
+    ins = Instruction("LDA", AddrMode.DP, 0x10, a_width=16)
+    c = _emit_insn(ins)
+    assert "LOAD16" in c
+
+
+def test_emit_inc_a_16bit():
+    ins = Instruction("INC", AddrMode.IMPLIED, None, a_width=16)
+    c = _emit_insn(ins)
+    assert "0xFFFF" in c

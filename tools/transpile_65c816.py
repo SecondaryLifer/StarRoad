@@ -157,30 +157,71 @@ def _set_zn8(value_expr: str) -> str:
     )
 
 
+def _set_zn16(value_expr: str) -> str:
+    """Inline C that updates Z and N flags based on a 16-bit value."""
+    return (
+        f"    {{ uint16_t _v = (uint16_t)({value_expr});\n"
+        f"      cpu->p = (cpu->p & ~0x82) | (_v == 0 ? 0x02 : 0)\n"
+        f"             | ((_v & 0x8000) ? 0x80 : 0); }}\n"
+    )
+
+
 def _emit_insn(insn: Instruction) -> str:
     op = insn.opcode
     if op == "LDA":
+        if insn.a_width == 16:
+            if insn.mode is AddrMode.IMM:
+                v = f"(uint16_t)0x{insn.operand:04X}"
+            else:
+                v = f"(uint16_t)(LOAD16(mem, {_ea(insn)}))"
+            return (
+                f"    cpu->a = {v};\n"
+                + _set_zn16("cpu->a")
+            )
         v = f"0x{insn.operand:02X}" if insn.mode is AddrMode.IMM else f"mem[{_ea(insn)}]"
         return (
             f"    cpu->a = (cpu->a & 0xFF00) | ({v});\n"
             + _set_zn8("cpu->a")
         )
     if op == "LDX":
+        if insn.x_width == 16:
+            if insn.mode is AddrMode.IMM:
+                v = f"(uint16_t)0x{insn.operand:04X}"
+            else:
+                v = f"(uint16_t)(LOAD16(mem, {_ea(insn)}))"
+            return (
+                f"    cpu->x = {v};\n"
+                + _set_zn16("cpu->x")
+            )
         v = f"0x{insn.operand:02X}" if insn.mode is AddrMode.IMM else f"mem[{_ea(insn)}]"
         return (
             f"    cpu->x = (cpu->x & 0xFF00) | ({v});\n"
             + _set_zn8("cpu->x")
         )
     if op == "STA":
+        if insn.a_width == 16:
+            return f"    STORE16(mem, {_ea(insn)}, cpu->a);\n"
         return f"    mem[{_ea(insn)}] = (uint8_t)cpu->a;\n"
     if op == "STX":
+        if insn.x_width == 16:
+            return f"    STORE16(mem, {_ea(insn)}, cpu->x);\n"
         return f"    mem[{_ea(insn)}] = (uint8_t)cpu->x;\n"
     if op == "INC":
+        if insn.a_width == 16:
+            return (
+                "    cpu->a = (uint16_t)((cpu->a + 1) & 0xFFFF);\n"
+                + _set_zn16("cpu->a")
+            )
         return (
             f"    cpu->a = (cpu->a & 0xFF00) | (((cpu->a + 1) & 0xFF));\n"
             + _set_zn8("cpu->a")
         )
     if op == "DEC":
+        if insn.a_width == 16:
+            return (
+                "    cpu->a = (uint16_t)((cpu->a - 1) & 0xFFFF);\n"
+                + _set_zn16("cpu->a")
+            )
         return (
             f"    cpu->a = (cpu->a & 0xFF00) | (((cpu->a - 1) & 0xFF));\n"
             + _set_zn8("cpu->a")
@@ -198,11 +239,29 @@ def _emit_insn(insn: Instruction) -> str:
 
     # --- M1b: stack ---
     if op == "PHA":
+        if insn.a_width == 16:
+            return (
+                "    mem[cpu->sp & 0xFFFF] = (uint8_t)(cpu->a >> 8);\n"
+                "    cpu->sp = (cpu->sp - 1) & 0xFFFF;\n"
+                "    mem[cpu->sp & 0xFFFF] = (uint8_t)cpu->a;\n"
+                "    cpu->sp = (cpu->sp - 1) & 0xFFFF;\n"
+            )
         return (
             "    mem[cpu->sp & 0xFFFF] = (uint8_t)cpu->a;\n"
             "    cpu->sp = (cpu->sp - 1) & 0xFFFF;\n"
         )
     if op == "PLA":
+        if insn.a_width == 16:
+            return (
+                "    cpu->sp = (cpu->sp + 1) & 0xFFFF;\n"
+                "    { uint8_t _lo = mem[cpu->sp & 0xFFFF];\n"
+                "      cpu->sp = (cpu->sp + 1) & 0xFFFF;\n"
+                "      uint8_t _hi = mem[cpu->sp & 0xFFFF];\n"
+                "      uint16_t _v = ((uint16_t)_hi << 8) | _lo;\n"
+                "      cpu->a = _v;\n"
+                "      cpu->p = (cpu->p & ~0x82) | (_v == 0 ? 0x02 : 0)\n"
+                "             | ((_v & 0x8000) ? 0x80 : 0); }\n"
+            )
         return (
             "    cpu->sp = (cpu->sp + 1) & 0xFFFF;\n"
             "    { uint8_t _v = mem[cpu->sp & 0xFFFF];\n"
@@ -222,6 +281,26 @@ def _emit_insn(insn: Instruction) -> str:
 
     # --- M1b: arithmetic ---
     if op in ("ADC", "SBC"):
+        if insn.a_width == 16:
+            v_expr = (f"0x{insn.operand:04X}" if insn.mode is AddrMode.IMM
+                      else f"LOAD16(mem, {_ea(insn)})")
+            if op == "SBC":
+                v_expr = f"((uint16_t)({v_expr}) ^ 0xFFFF)"
+            return (
+                "    {\n"
+                "      uint16_t _a = cpu->a;\n"
+                f"      uint16_t _op = (uint16_t)({v_expr});\n"
+                "      uint16_t _ci = (cpu->p & 0x01) ? 1 : 0;\n"
+                "      uint32_t _r = (uint32_t)_a + (uint32_t)_op + _ci;\n"
+                "      uint16_t _r16 = (uint16_t)_r;\n"
+                "      cpu->p = (cpu->p & ~0xC3)\n"
+                "             | (_r > 0xFFFF ? 0x01 : 0)\n"
+                "             | (((_a ^ _r16) & (_op ^ _r16) & 0x8000) ? 0x40 : 0)\n"
+                "             | (_r16 == 0 ? 0x02 : 0)\n"
+                "             | ((_r16 & 0x8000) ? 0x80 : 0);\n"
+                "      cpu->a = _r16;\n"
+                "    }\n"
+            )
         v_expr = (f"0x{insn.operand:02X}" if insn.mode is AddrMode.IMM
                   else f"mem[{_ea(insn)}]")
         if op == "SBC":
@@ -244,20 +323,44 @@ def _emit_insn(insn: Instruction) -> str:
 
     # --- M1b: logic ---
     if op in ("AND", "ORA", "EOR"):
+        c_op = {"AND": "&", "ORA": "|", "EOR": "^"}[op]
+        if insn.a_width == 16:
+            v_expr = (f"0x{insn.operand:04X}" if insn.mode is AddrMode.IMM
+                      else f"LOAD16(mem, {_ea(insn)})")
+            return (
+                f"    cpu->a = (uint16_t)(cpu->a {c_op} ((uint16_t)({v_expr})));\n"
+                + _set_zn16("cpu->a")
+            )
         v_expr = (f"0x{insn.operand:02X}" if insn.mode is AddrMode.IMM
                   else f"mem[{_ea(insn)}]")
-        c_op = {"AND": "&", "ORA": "|", "EOR": "^"}[op]
         return (
             f"    cpu->a = (cpu->a & 0xFF00) | (((uint8_t)cpu->a) {c_op} ((uint8_t)({v_expr})));\n"
             + _set_zn8("cpu->a")
         )
 
-    # --- M1d helpers (8-bit emission only; 16-bit gating added in Task 7) ---
+    # --- M1d helpers (width-aware emission) ---
     if op == "STZ":
+        if insn.a_width == 16:
+            return f"    STORE16(mem, {_ea(insn)}, 0);\n"
         return f"    mem[{_ea(insn)}] = 0;\n"
 
     if op in ("CMP", "CPX", "CPY"):
         reg = {"CMP": "cpu->a", "CPX": "cpu->x", "CPY": "cpu->y"}[op]
+        width_field = "a_width" if op == "CMP" else "x_width"
+        if getattr(insn, width_field) == 16:
+            v_expr = (f"0x{insn.operand:04X}" if insn.mode is AddrMode.IMM
+                      else f"LOAD16(mem, {_ea(insn)})")
+            return (
+                "    {\n"
+                f"      uint16_t _a = (uint16_t)({reg});\n"
+                f"      uint16_t _b = (uint16_t)({v_expr});\n"
+                "      uint16_t _r = (uint16_t)(_a - _b);\n"
+                "      cpu->p = (cpu->p & ~0x83)\n"
+                "             | (_a >= _b ? 0x01 : 0)\n"
+                "             | (_r == 0 ? 0x02 : 0)\n"
+                "             | ((_r & 0x8000) ? 0x80 : 0);\n"
+                "    }\n"
+            )
         v_expr = (f"0x{insn.operand:02X}" if insn.mode is AddrMode.IMM
                   else f"mem[{_ea(insn)}]")
         return (
@@ -287,6 +390,30 @@ def _emit_insn(insn: Instruction) -> str:
         return f"    if (cpu->p & 0x80) goto L_{insn.operand};\n"
 
     if op == "ASL":
+        if insn.a_width == 16:
+            if insn.mode is AddrMode.IMPLIED:
+                return (
+                    "    {\n"
+                    "      uint32_t _t = (uint32_t)cpu->a << 1;\n"
+                    "      cpu->p = (cpu->p & ~0x83)\n"
+                    "             | ((_t & 0x10000) ? 0x01 : 0)\n"
+                    "             | (((uint16_t)_t) == 0 ? 0x02 : 0)\n"
+                    "             | (((uint16_t)_t & 0x8000) ? 0x80 : 0);\n"
+                    "      cpu->a = (uint16_t)_t;\n"
+                    "    }\n"
+                )
+            return (
+                "    {\n"
+                f"      uint32_t _ea = {_ea(insn)};\n"
+                "      uint16_t _v = LOAD16(mem, _ea);\n"
+                "      uint32_t _t = (uint32_t)_v << 1;\n"
+                "      cpu->p = (cpu->p & ~0x83)\n"
+                "             | ((_t & 0x10000) ? 0x01 : 0)\n"
+                "             | (((uint16_t)_t) == 0 ? 0x02 : 0)\n"
+                "             | (((uint16_t)_t & 0x8000) ? 0x80 : 0);\n"
+                "      STORE16(mem, _ea, (uint16_t)_t);\n"
+                "    }\n"
+            )
         if insn.mode is AddrMode.IMPLIED:
             return (
                 "    {\n"
@@ -312,6 +439,29 @@ def _emit_insn(insn: Instruction) -> str:
             "    }\n"
         )
     if op == "LSR":
+        if insn.a_width == 16:
+            if insn.mode is AddrMode.IMPLIED:
+                return (
+                    "    {\n"
+                    "      uint16_t _v = cpu->a;\n"
+                    "      uint16_t _r = _v >> 1;\n"
+                    "      cpu->p = (cpu->p & ~0x83)\n"
+                    "             | ((_v & 0x01) ? 0x01 : 0)\n"
+                    "             | (_r == 0 ? 0x02 : 0);\n"
+                    "      cpu->a = _r;\n"
+                    "    }\n"
+                )
+            return (
+                "    {\n"
+                f"      uint32_t _ea = {_ea(insn)};\n"
+                "      uint16_t _v = LOAD16(mem, _ea);\n"
+                "      uint16_t _r = _v >> 1;\n"
+                "      cpu->p = (cpu->p & ~0x83)\n"
+                "             | ((_v & 0x01) ? 0x01 : 0)\n"
+                "             | (_r == 0 ? 0x02 : 0);\n"
+                "      STORE16(mem, _ea, _r);\n"
+                "    }\n"
+            )
         if insn.mode is AddrMode.IMPLIED:
             return (
                 "    {\n"
@@ -389,6 +539,7 @@ def emit_routine(asm_path: Path, label: str, out_dir: Path) -> tuple[Path, Path]
         "\n"
         "#include <stdint.h>\n"
         '#include "cpu/cpu816.h"\n'
+        '#include "cpu/cpu816_widths.h"\n'
         "\n"
         f"void {fn}(cpu816_t *cpu, uint8_t *mem);\n"
         "void smrpg_first_generated_function(cpu816_t *cpu);\n"
