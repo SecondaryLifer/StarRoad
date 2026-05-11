@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import pytest
 
-from tools.refsim.cpu import CpuState, execute
+from tools.refsim.cpu import CpuState, execute, FLAG_N, FLAG_V
 from tools.refsim.decoder import AddrMode, Instruction
 from tools.refsim.memory import Memory
 
@@ -783,3 +783,157 @@ def test_refsim_jsr_unknown_target_is_noop():
     from tools.refsim.cpu import run
     run(cpu, mem, insns, {}, routines={})
     assert mem.read8(0x10) == 0x33   # caller continued past the no-op JSR
+
+
+# --- M1f: transfers ---
+def test_refsim_txa_8bit_copies_low_byte():
+    cpu = _make_cpu(); cpu.x = 0x1234
+    _exec_one(Instruction("TXA", AddrMode.IMPLIED, None), cpu)
+    assert cpu.a & 0xFF == 0x34
+
+
+def test_refsim_tax_16bit_copies_all():
+    cpu = _make_a16_x16(); cpu.a = 0xCAFE
+    ins = _tag(Instruction("TAX", AddrMode.IMPLIED, None), x=16)
+    _exec_one(ins, cpu)
+    assert cpu.x == 0xCAFE
+
+
+def test_refsim_tcd_copies_full_16bit_a_to_dp():
+    cpu = _make_cpu(); cpu.a = 0x1234
+    _exec_one(Instruction("TCD", AddrMode.IMPLIED, None), cpu)
+    assert cpu.dp == 0x1234
+
+
+def test_refsim_tdc_copies_dp_to_a():
+    cpu = _make_cpu(); cpu.dp = 0xBEEF
+    _exec_one(Instruction("TDC", AddrMode.IMPLIED, None), cpu)
+    assert cpu.a == 0xBEEF
+
+
+def test_refsim_txs_full_16bit_regardless_of_x_width():
+    cpu = _make_cpu(); cpu.x = 0xABCD   # X is 8-bit in default M=X=1, but TXS uses full 16 in native.
+    cpu.e = 0   # native mode
+    _exec_one(Instruction("TXS", AddrMode.IMPLIED, None), cpu)
+    assert cpu.sp == 0xABCD
+
+
+# --- M1f: misc stack ---
+def test_refsim_phb_plb_round_trip():
+    cpu = _make_cpu(); cpu.db = 0x42
+    mem = Memory()
+    _exec_one(Instruction("PHB", AddrMode.IMPLIED, None), cpu, mem)
+    cpu.db = 0
+    _exec_one(Instruction("PLB", AddrMode.IMPLIED, None), cpu, mem)
+    assert cpu.db == 0x42
+
+
+def test_refsim_phd_pld_round_trip():
+    cpu = _make_cpu(); cpu.dp = 0x1234
+    mem = Memory()
+    _exec_one(Instruction("PHD", AddrMode.IMPLIED, None), cpu, mem)
+    cpu.dp = 0
+    _exec_one(Instruction("PLD", AddrMode.IMPLIED, None), cpu, mem)
+    assert cpu.dp == 0x1234
+
+
+def test_refsim_phx_plx_16bit_round_trip():
+    cpu = _make_a16_x16(); cpu.x = 0xBEEF
+    mem = Memory()
+    push = _tag(Instruction("PHX", AddrMode.IMPLIED, None), x=16)
+    pull = _tag(Instruction("PLX", AddrMode.IMPLIED, None), x=16)
+    _exec_one(push, cpu, mem)
+    cpu.x = 0
+    _exec_one(pull, cpu, mem)
+    assert cpu.x == 0xBEEF
+
+
+def test_refsim_pea_pushes_immediate():
+    cpu = _make_cpu()
+    mem = Memory()
+    _exec_one(Instruction("PEA", AddrMode.IMM, 0x1234), cpu, mem)
+    # Stack grows downward from 0x01FF. After two pushes, SP = 0x01FD.
+    # Low byte at SP+1 = 0x01FE; high byte at SP+2 = 0x01FF.
+    assert mem.read8(0x01FE) == 0x34
+    assert mem.read8(0x01FF) == 0x12
+
+
+def test_refsim_pei_pushes_dp_word():
+    cpu = _make_cpu()
+    mem = Memory()
+    mem.write8(0x0020, 0x78)
+    mem.write8(0x0021, 0x56)
+    _exec_one(Instruction("PEI", AddrMode.DP, 0x20), cpu, mem)
+    assert mem.read8(0x01FE) == 0x78
+    assert mem.read8(0x01FF) == 0x56
+
+
+# --- M1f: bit ops ---
+def test_refsim_bit_imm_only_sets_z():
+    cpu = _make_cpu(); cpu.a = 0x80
+    cpu.p &= ~FLAG_N & ~FLAG_V   # clear N, V to be sure they stay clear
+    _exec_one(Instruction("BIT", AddrMode.IMM, 0x01), cpu)
+    assert cpu.flag_z is True    # 0x80 & 0x01 == 0
+    # N and V must NOT have been touched (BIT #imm leaves them alone).
+    assert cpu.flag_n is False
+    assert cpu.flag_v is False
+
+
+def test_refsim_bit_dp_sets_n_v_from_operand():
+    cpu = _make_cpu(); cpu.a = 0xFF
+    mem = Memory(); mem.write8(0x10, 0xC0)   # bit 7 and bit 6 set.
+    _exec_one(Instruction("BIT", AddrMode.DP, 0x10), cpu, mem)
+    assert cpu.flag_n is True   # bit 7 of operand
+    assert cpu.flag_v is True   # bit 6 of operand
+    assert cpu.flag_z is False  # 0xFF & 0xC0 != 0
+
+
+def test_refsim_trb_clears_bits_set_in_a():
+    cpu = _make_cpu(); cpu.a = 0x0F
+    mem = Memory(); mem.write8(0x10, 0xFF)
+    _exec_one(Instruction("TRB", AddrMode.DP, 0x10), cpu, mem)
+    assert mem.read8(0x10) == 0xF0    # low nibble cleared
+    assert cpu.flag_z is False         # A & oldM = 0x0F != 0
+
+
+def test_refsim_tsb_sets_bits_from_a():
+    cpu = _make_cpu(); cpu.a = 0x0F
+    mem = Memory(); mem.write8(0x10, 0xF0)
+    _exec_one(Instruction("TSB", AddrMode.DP, 0x10), cpu, mem)
+    assert mem.read8(0x10) == 0xFF
+    assert cpu.flag_z is True          # A & oldM = 0x0F & 0xF0 = 0
+
+
+# --- M1f: branches ---
+@pytest.mark.parametrize("opcode,p_in,should_branch", [
+    ("BVC", 0x34, True),    # V=0
+    ("BVC", 0x74, False),   # V=1
+    ("BVS", 0x74, True),
+    ("BVS", 0x34, False),
+])
+def test_refsim_v_branches(opcode, p_in, should_branch):
+    cpu = _make_cpu(p=p_in)
+    insn = Instruction(opcode, AddrMode.LABEL, "TGT")
+    new_pc = execute(insn, cpu, Memory(), {"TGT": 42})
+    if should_branch:
+        assert new_pc == 42
+    else:
+        assert new_pc is None
+
+
+# --- M1f: interrupts ---
+def test_refsim_rti_pulls_p_and_unwinds():
+    cpu = _make_cpu()
+    mem = Memory()
+    # Pre-seed the stack with P=0xA5 then PCL=0x12, PCH=0x34, PB=0x56.
+    # Stack-grow-down: SP currently 0x01FF, RTI pulls 4 bytes from 0x0200,0x0201,0x0202,0x0203.
+    mem.write8(0x0200, 0xA5)   # P
+    mem.write8(0x0201, 0x12)   # PCL
+    mem.write8(0x0202, 0x34)   # PCH
+    mem.write8(0x0203, 0x56)   # PB
+    cpu.sp = 0x01FF
+
+    from tools.refsim.cpu import run
+    insns = [Instruction("RTI", AddrMode.IMPLIED, None)]
+    run(cpu, mem, insns, {})
+    assert cpu.p == 0xA5

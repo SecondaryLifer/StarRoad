@@ -413,6 +413,200 @@ def execute(insn: Instruction, cpu: "CpuState", mem: Memory,
     if op == "RTL":
         raise _Halt
 
+    # --- M1f: transfers ---
+    # Width semantics: register destination's width determines the copy width.
+    if op == "TXA":
+        w = _a_width(insn, cpu)
+        _write_a(cpu, cpu.x, w)
+        cpu.set_zn(cpu.a & ((1 << w) - 1), w)
+        return None
+    if op == "TAX":
+        w = _x_width(insn, cpu)
+        _write_xr(cpu, cpu.a, w, target="x")
+        cpu.set_zn(cpu.x & ((1 << w) - 1), w)
+        return None
+    if op == "TYA":
+        w = _a_width(insn, cpu)
+        _write_a(cpu, cpu.y, w)
+        cpu.set_zn(cpu.a & ((1 << w) - 1), w)
+        return None
+    if op == "TAY":
+        w = _x_width(insn, cpu)
+        _write_xr(cpu, cpu.a, w, target="y")
+        cpu.set_zn(cpu.y & ((1 << w) - 1), w)
+        return None
+    if op == "TXS":
+        # In native mode (e=0), full 16-bit X copied to SP regardless of X-bit width.
+        cpu.sp = cpu.x & 0xFFFF
+        return None
+    if op == "TSX":
+        w = _x_width(insn, cpu)
+        _write_xr(cpu, cpu.sp, w, target="x")
+        cpu.set_zn(cpu.x & ((1 << w) - 1), w)
+        return None
+    if op == "TXY":
+        w = _x_width(insn, cpu)
+        _write_xr(cpu, cpu.x, w, target="y")
+        cpu.set_zn(cpu.y & ((1 << w) - 1), w)
+        return None
+    if op == "TYX":
+        w = _x_width(insn, cpu)
+        _write_xr(cpu, cpu.y, w, target="x")
+        cpu.set_zn(cpu.x & ((1 << w) - 1), w)
+        return None
+    if op == "TCD":   # Transfer C (16-bit A+B) to Direct page
+        cpu.dp = cpu.a & 0xFFFF
+        cpu.set_zn(cpu.dp, 16)
+        return None
+    if op == "TDC":
+        cpu.a = cpu.dp & 0xFFFF
+        cpu.set_zn(cpu.a, 16)
+        return None
+    if op == "TCS":   # Transfer C to Stack pointer (no flag change)
+        cpu.sp = cpu.a & 0xFFFF
+        return None
+    if op == "TSC":
+        cpu.a = cpu.sp & 0xFFFF
+        cpu.set_zn(cpu.a, 16)
+        return None
+
+    # --- M1f: misc stack ---
+    if op == "PHB":
+        _push8(cpu, mem, cpu.db & 0xFF)
+        return None
+    if op == "PLB":
+        v = _pull8(cpu, mem)
+        cpu.db = v & 0xFF
+        cpu.set_zn(v, 8)
+        return None
+    if op == "PHK":
+        _push8(cpu, mem, cpu.pb & 0xFF)
+        return None
+    if op == "PHD":
+        # Push high byte then low byte (16-bit always).
+        _push8(cpu, mem, (cpu.dp >> 8) & 0xFF)
+        _push8(cpu, mem, cpu.dp & 0xFF)
+        return None
+    if op == "PLD":
+        lo = _pull8(cpu, mem)
+        hi = _pull8(cpu, mem)
+        cpu.dp = ((hi << 8) | lo) & 0xFFFF
+        cpu.set_zn(cpu.dp, 16)
+        return None
+    if op == "PHX":
+        w = _x_width(insn, cpu)
+        if w == 16:
+            _push8(cpu, mem, (cpu.x >> 8) & 0xFF)
+            _push8(cpu, mem, cpu.x & 0xFF)
+        else:
+            _push8(cpu, mem, cpu.x & 0xFF)
+        return None
+    if op == "PLX":
+        w = _x_width(insn, cpu)
+        if w == 16:
+            lo = _pull8(cpu, mem)
+            hi = _pull8(cpu, mem)
+            cpu.x = ((hi << 8) | lo) & 0xFFFF
+            cpu.set_zn(cpu.x, 16)
+        else:
+            v = _pull8(cpu, mem)
+            cpu.x = (cpu.x & 0xFF00) | v
+            cpu.set_zn(v, 8)
+        return None
+    if op == "PHY":
+        w = _x_width(insn, cpu)
+        if w == 16:
+            _push8(cpu, mem, (cpu.y >> 8) & 0xFF)
+            _push8(cpu, mem, cpu.y & 0xFF)
+        else:
+            _push8(cpu, mem, cpu.y & 0xFF)
+        return None
+    if op == "PLY":
+        w = _x_width(insn, cpu)
+        if w == 16:
+            lo = _pull8(cpu, mem)
+            hi = _pull8(cpu, mem)
+            cpu.y = ((hi << 8) | lo) & 0xFFFF
+            cpu.set_zn(cpu.y, 16)
+        else:
+            v = _pull8(cpu, mem)
+            cpu.y = (cpu.y & 0xFF00) | v
+            cpu.set_zn(v, 8)
+        return None
+    if op == "PEA":
+        # Push the 16-bit immediate operand onto the SNES stack.
+        v = insn.operand & 0xFFFF
+        _push8(cpu, mem, (v >> 8) & 0xFF)
+        _push8(cpu, mem, v & 0xFF)
+        return None
+    if op == "PEI":
+        # Push the 16-bit value at DP+operand.
+        addr = (cpu.dp + (insn.operand & 0xFF)) & 0xFFFF
+        v = mem.read8(addr) | (mem.read8(addr + 1) << 8)
+        _push8(cpu, mem, (v >> 8) & 0xFF)
+        _push8(cpu, mem, v & 0xFF)
+        return None
+    if op == "PER":
+        # PER pushes a PC-relative 16-bit literal. The disassembly's LABEL
+        # operand resolves to a known absolute, but we don't model PC here
+        # at byte granularity. Treat as a no-op push of 0x0000 for now --
+        # real game code that consumes PER results is rare and routine-
+        # local; flag if it appears.
+        _push8(cpu, mem, 0)
+        _push8(cpu, mem, 0)
+        return None
+
+    # --- M1f: bit ops ---
+    if op == "BIT":
+        w = _a_width(insn, cpu)
+        v = _read_op(insn, cpu, mem, w)
+        a_mask = cpu.a & ((1 << w) - 1)
+        result = a_mask & v
+        cpu._set_flag(FLAG_Z, result == 0)
+        if insn.mode is not AddrMode.IMM:
+            # Non-immediate form: also copy bits N and V from operand.
+            sign_bit = 1 << (w - 1)
+            v_bit = 1 << (w - 2)
+            cpu._set_flag(FLAG_N, bool(v & sign_bit))
+            cpu._set_flag(FLAG_V, bool(v & v_bit))
+        return None
+    if op == "TRB":
+        w = _a_width(insn, cpu)
+        ea = _effective_addr(insn, cpu)
+        v = mem.read8(ea) if w == 8 else (mem.read8(ea) | (mem.read8(ea + 1) << 8))
+        a_mask = cpu.a & ((1 << w) - 1)
+        cpu._set_flag(FLAG_Z, (a_mask & v) == 0)
+        new_v = v & ~a_mask & ((1 << w) - 1)
+        _write_mem(mem, ea, new_v, w)
+        return None
+    if op == "TSB":
+        w = _a_width(insn, cpu)
+        ea = _effective_addr(insn, cpu)
+        v = mem.read8(ea) if w == 8 else (mem.read8(ea) | (mem.read8(ea + 1) << 8))
+        a_mask = cpu.a & ((1 << w) - 1)
+        cpu._set_flag(FLAG_Z, (a_mask & v) == 0)
+        new_v = v | a_mask
+        _write_mem(mem, ea, new_v, w)
+        return None
+
+    # --- M1f: branches ---
+    if op == "BVC":
+        return labels[insn.operand] if not cpu.flag_v else None
+    if op == "BVS":
+        return labels[insn.operand] if cpu.flag_v else None
+
+    # --- M1f: interrupts ---
+    if op == "RTI":
+        # Pull P, PCL, PCH, PB (in native mode). Treat as routine unwind:
+        # the C call stack handles the actual return; we just restore P.
+        # PCL/PCH/PB are pulled but discarded -- real interrupts don't
+        # happen in our model. P is the only side-effect we care about.
+        cpu.p = _pull8(cpu, mem)
+        _pull8(cpu, mem)   # PCL
+        _pull8(cpu, mem)   # PCH
+        _pull8(cpu, mem)   # PB (native mode only -- we always pull it)
+        raise _Halt
+
     raise RuntimeError(f"unhandled opcode {op}")
 
 
