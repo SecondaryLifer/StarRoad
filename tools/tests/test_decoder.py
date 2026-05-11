@@ -714,3 +714,57 @@ def test_decoder_accepts_ror_rol(tmp_path, mnemonic):
     assert insns[0].opcode == mnemonic
     assert insns[0].mode is AddrMode.IMPLIED
     assert insns[1].mode is AddrMode.DP
+
+
+# --- M1k: label-form long/absolute addressing ---
+
+def test_decoder_accepts_lda_long_label(tmp_path):
+    src = _write(tmp_path, """
+        ENTRY:
+            .A8
+            .X8
+            LDA.l DATA_FA0000
+            RTS
+    """)
+    insns, _, _ = decode_routine_with_labels(src, "ENTRY")
+    assert insns[0].opcode == "LDA"
+    assert insns[0].mode is AddrMode.ABS_LONG
+    assert insns[0].operand == 0   # placeholder
+
+
+def test_decoder_accepts_lda_long_label_indexed_x(tmp_path):
+    src = _write(tmp_path, """
+        ENTRY:
+            .A8
+            .X8
+            LDA.l DATA_FA0000,x
+            RTS
+    """)
+    insns, _, _ = decode_routine_with_labels(src, "ENTRY")
+    assert insns[0].mode is AddrMode.ABS_LONG_X
+
+
+def test_decoder_accepts_lda_abs_label_indexed_y(tmp_path):
+    src = _write(tmp_path, """
+        ENTRY:
+            .A8
+            .X8
+            LDA.w DATA_DDB000,y
+            RTS
+    """)
+    insns, _, _ = decode_routine_with_labels(src, "ENTRY")
+    assert insns[0].mode is AddrMode.ABS_Y
+
+
+def test_decoder_jmp_label_still_routes_through_branches(tmp_path):
+    """Regression: M1k label-mem path must not steal JMP.w LABEL from _INSN_RE."""
+    src = _write(tmp_path, """
+        ENTRY:
+            .A8
+            .X8
+            JMP.w SOMEWHERE
+    """)
+    insns, _, _ = decode_routine_with_labels(src, "ENTRY")
+    assert insns[0].opcode == "JMP"
+    assert insns[0].mode is AddrMode.LABEL
+    assert insns[0].operand == "SOMEWHERE"

@@ -481,6 +481,12 @@ _INDIRECT_LONG_RE = re.compile(
 _LONG_MEM_RE = re.compile(
     r"^\s+([A-Z]+)\.l\s+\$([0-9A-Fa-f]+)(,[xX])?\s*$"
 )
+# M1k: label form for long/absolute addressing. e.g. `LDA.l DATA_X,x`,
+# `LDA.w DATA_X,y`. Operand resolves to 0 placeholder (same convention as
+# #DATA_xxxx — real address resolution requires org-directive parsing).
+_LABEL_MEM_RE = re.compile(
+    r"^\s+([A-Z]+)\.([wl])\s+([A-Za-z_][A-Za-z0-9_]*)(?:,([xXyY]))?\s*$"
+)
 _BLOCK_MOVE_RE = re.compile(
     r"^\s+(MVN|MVP)\s+\$([0-9A-Fa-f]+),\$([0-9A-Fa-f]+)\s*$"
 )
@@ -541,6 +547,27 @@ def _try_parse_m1g(line: str) -> Instruction | None:
         v = int(hex_, 16)
         mode = AddrMode.ABS_LONG_X if idx_x else AddrMode.ABS_LONG
         return Instruction(op, mode, v)
+
+    # M1k: label-form long/absolute addressing (e.g. `LDA.l DATA_X,x`).
+    # Operand resolves to 0 placeholder. JMP/JSR/JSL/JML/BRL/branches are
+    # excluded (they route through _BRANCHES via _INSN_RE for label targets).
+    m = _LABEL_MEM_RE.match(line)
+    if m:
+        op, size, _label, idx = m.groups()
+        if op not in _SUPPORTED:
+            raise DecodeError(f"unsupported opcode: {op!r}")
+        if op in _BRANCHES:
+            return None   # let _INSN_RE handle it as a LABEL operand
+        if size == "l":
+            mode = AddrMode.ABS_LONG_X if idx and idx.lower() == "x" else AddrMode.ABS_LONG
+        else:  # .w
+            if idx is None:
+                mode = AddrMode.ABS
+            elif idx.lower() == "x":
+                mode = AddrMode.ABS_X
+            else:
+                mode = AddrMode.ABS_Y
+        return Instruction(op, mode, 0)
 
     return None
 
