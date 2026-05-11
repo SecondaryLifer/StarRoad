@@ -711,3 +711,75 @@ def test_refsim_cpx_imm_16bit():
     _exec_one(ins, cpu)
     assert cpu.flag_z is True and cpu.flag_c is True
     assert cpu.x == 0x1234   # CPX does not modify X
+
+
+def test_refsim_rtl_unwinds_like_rts():
+    cpu = _make_cpu()
+    mem = Memory()
+    insns = [Instruction("RTL", AddrMode.IMPLIED, None)]
+    # run() should return cleanly (RTL raises _Halt internally).
+    from tools.refsim.cpu import run
+    run(cpu, mem, insns, {})
+    # No assertion needed -- if run didn't return, _Halt wasn't caught.
+
+
+def test_refsim_jsr_calls_into_target_routine():
+    """JSR with a known target recurses; the callee mutates state observable afterwards."""
+    cpu = _make_cpu()
+    mem = Memory()
+
+    caller_insns = [
+        Instruction("JSR", AddrMode.LABEL, "CALLEE"),
+        Instruction("RTS", AddrMode.IMPLIED, None),
+    ]
+    callee_insns = [
+        Instruction("LDA", AddrMode.IMM, 0x42),
+        Instruction("STA", AddrMode.DP, 0x10),
+        Instruction("RTS", AddrMode.IMPLIED, None),
+    ]
+    routines = {"CALLEE": (callee_insns, {})}
+
+    from tools.refsim.cpu import run
+    run(cpu, mem, caller_insns, {}, routines)
+    assert mem.read8(0x10) == 0x42
+    assert cpu.a & 0xFF == 0x42
+
+
+def test_refsim_jsl_calls_then_rtl_unwinds():
+    cpu = _make_cpu()
+    mem = Memory()
+
+    caller_insns = [
+        Instruction("JSL", AddrMode.LABEL, "CALLEE"),
+        Instruction("LDA", AddrMode.IMM, 0xAA),
+        Instruction("STA", AddrMode.DP, 0x20),
+        Instruction("RTS", AddrMode.IMPLIED, None),
+    ]
+    callee_insns = [
+        Instruction("LDA", AddrMode.IMM, 0x99),
+        Instruction("STA", AddrMode.DP, 0x10),
+        Instruction("RTL", AddrMode.IMPLIED, None),
+    ]
+    routines = {"CALLEE": (callee_insns, {})}
+
+    from tools.refsim.cpu import run
+    run(cpu, mem, caller_insns, {}, routines)
+    # Callee wrote 0x99 to $10 then RTL unwound; caller continued and wrote 0xAA to $20.
+    assert mem.read8(0x10) == 0x99
+    assert mem.read8(0x20) == 0xAA
+
+
+def test_refsim_jsr_unknown_target_is_noop():
+    """JSR to a label not in *routines* falls through silently."""
+    cpu = _make_cpu()
+    mem = Memory()
+
+    insns = [
+        Instruction("JSR", AddrMode.LABEL, "MISSING"),
+        Instruction("LDA", AddrMode.IMM, 0x33),
+        Instruction("STA", AddrMode.DP, 0x10),
+        Instruction("RTS", AddrMode.IMPLIED, None),
+    ]
+    from tools.refsim.cpu import run
+    run(cpu, mem, insns, {}, routines={})
+    assert mem.read8(0x10) == 0x33   # caller continued past the no-op JSR

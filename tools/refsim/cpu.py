@@ -195,7 +195,8 @@ def _sbc(cpu: "CpuState", operand: int, width: int) -> None:
 
 
 def execute(insn: Instruction, cpu: "CpuState", mem: Memory,
-            labels: dict[str, int]) -> int | None:
+            labels: dict[str, int],
+            routines: dict[str, tuple[list[Instruction], dict[str, int]]] | None = None) -> int | None:
     """Execute *insn*. Returns a new PC if control-flow changed, else None."""
     op = insn.opcode
 
@@ -395,17 +396,42 @@ def execute(insn: Instruction, cpu: "CpuState", mem: Memory,
         cpu.p |= (insn.operand & 0xFF)
         return None
 
+    # --- M1e: subroutine calls (C-call-stack convention) ---
+    if op in ("JSR", "JSL"):
+        target = insn.operand   # label name
+        if routines is not None and target in routines:
+            tgt_insns, tgt_labels = routines[target]
+            # Save and restore caller's PC across the recursive call.
+            saved_pc = cpu.pc
+            try:
+                run(cpu, mem, tgt_insns, tgt_labels, routines)
+            finally:
+                cpu.pc = saved_pc
+        # If target unknown: no-op (stub matches transpiler's external-symbol stub).
+        return None
+
+    if op == "RTL":
+        raise _Halt
+
     raise RuntimeError(f"unhandled opcode {op}")
 
 
 def run(cpu: "CpuState", mem: Memory, insns: list[Instruction],
-        labels: dict[str, int]) -> None:
-    """Execute *insns* starting at index 0 until an RTS unwinds."""
+        labels: dict[str, int],
+        routines: dict[str, tuple[list[Instruction], dict[str, int]]] | None = None) -> None:
+    """Execute *insns* starting at index 0 until an RTS/RTL unwinds.
+
+    *routines* -- optional cross-routine call table for JSR/JSL targets.
+    A target not in the table is treated as a no-op stub. Cross-routine
+    calls use the Python call stack (matches the transpiler's C-call-stack
+    convention from section 5.1 of the design spec) -- JSR/JSL/RTS/RTL do NOT
+    touch the SNES SP.
+    """
     cpu.pc = 0
     try:
         while True:
             insn = insns[cpu.pc]
-            new_pc = execute(insn, cpu, mem, labels)
+            new_pc = execute(insn, cpu, mem, labels, routines)
             cpu.pc = new_pc if new_pc is not None else cpu.pc + 1
     except _Halt:
         return
