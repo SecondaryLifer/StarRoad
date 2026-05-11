@@ -77,6 +77,7 @@ def emit_stub(label: Label, out_dir: Path) -> tuple[Path, Path]:
         '#include "cpu/cpu816.h"\n'
         "\n"
         f"void {fn}(cpu816_t *cpu);\n"
+        "void smrpg_first_generated_function(cpu816_t *cpu);\n"
         "\n"
         "#endif /* SMRPG_GENERATED_H */\n"
     )
@@ -88,6 +89,13 @@ def emit_stub(label: Label, out_dir: Path) -> tuple[Path, Path]:
         f"void {fn}(cpu816_t *cpu) {{\n"
         "    /* M0 stub: no instructions translated yet. */\n"
         "    (void)cpu;\n"
+        "}\n"
+        "\n"
+        "/* Stable alias so the runtime can call into the first generated\n"
+        " * function without depending on the upstream label name.\n"
+        " */\n"
+        f"void smrpg_first_generated_function(cpu816_t *cpu) {{\n"
+        f"    {fn}(cpu);\n"
         "}\n"
     )
     h_path.write_text(h_text)

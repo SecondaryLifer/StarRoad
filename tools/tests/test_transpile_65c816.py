@@ -72,10 +72,12 @@ def test_emit_stub_writes_header_and_source(tmp_path: Path) -> None:
     assert "void smrpg_CODE_C00000(cpu816_t *cpu)" in c_text
     # Function uses (void)cpu to silence unused-param warnings under -Wall.
     assert "(void)cpu;" in c_text
+    assert "smrpg_first_generated_function(cpu816_t *cpu)" in c_text
 
     # The header declares the function and includes cpu816.h.
     assert "cpu/cpu816.h" in h_text
     assert "void smrpg_CODE_C00000(cpu816_t *cpu)" in h_text
+    assert "smrpg_first_generated_function(cpu816_t *cpu)" in h_text
 
 
 def test_emit_stub_rejects_invalid_label_name(tmp_path: Path) -> None:
