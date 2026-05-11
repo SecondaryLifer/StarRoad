@@ -116,12 +116,12 @@ def test_emit_routine_lda_sta_rts(tmp_path: Path) -> None:
     c_text = c_path.read_text()
     h_text = h_path.read_text()
 
-    assert "void smrpg_ENTRY(cpu816_t *cpu, uint8_t *mem)" in c_text
+    assert "void smrpg_ENTRY(cpu816_t *cpu, smrpg_bus_t *mem)" in c_text
     assert "cpu->a = (cpu->a & 0xFF00) | (0x05);" in c_text
-    assert "mem[" in c_text   # STA absolute uses mem[...]
+    assert "smrpg_bus_write8(mem," in c_text   # STA absolute now goes through the bus
     assert "return;" in c_text       # RTS
 
-    assert "void smrpg_ENTRY(cpu816_t *cpu, uint8_t *mem);" in h_text
+    assert "void smrpg_ENTRY(cpu816_t *cpu, smrpg_bus_t *mem);" in h_text
 
 
 def test_emit_routine_branch_uses_goto(tmp_path: Path) -> None:
@@ -163,7 +163,7 @@ def test_emit_routine_with_pha_pla(tmp_path: Path) -> None:
     )
     c_path, _ = emit_routine(src, "ENTRY", tmp_path / "out")
     c_text = c_path.read_text()
-    assert "mem[cpu->sp" in c_text                   # push writes via sp
+    assert "smrpg_bus_write8(mem, cpu->sp" in c_text  # push writes via sp through the bus
     assert "cpu->sp = (cpu->sp - 1)" in c_text       # decrement after PHA
     assert "cpu->sp = (cpu->sp + 1)" in c_text       # increment before PLA
 
@@ -240,7 +240,7 @@ def test_emit_stz_dp(tmp_path):
             STZ.b $10
             RTS
     """)
-    assert "mem[((cpu->dp + 0x10) & 0xFFFF)] = 0;" in c
+    assert "smrpg_bus_write8(mem, ((cpu->dp + 0x10) & 0xFFFF), 0);" in c
 
 
 def test_emit_cmp_imm(tmp_path):
@@ -423,8 +423,8 @@ def test_emit_jsr_forward_declares_target_in_header(tmp_path):
     out.mkdir()
     c_path, h_path = emit_routine(src, "ENTRY", out)
     h_text = h_path.read_text()
-    assert "void smrpg_OTHER1(cpu816_t *cpu, uint8_t *mem);" in h_text
-    assert "void smrpg_OTHER2(cpu816_t *cpu, uint8_t *mem);" in h_text
+    assert "void smrpg_OTHER1(cpu816_t *cpu, smrpg_bus_t *mem);" in h_text
+    assert "void smrpg_OTHER2(cpu816_t *cpu, smrpg_bus_t *mem);" in h_text
 
 
 # --- M1f --------------------------------------------------------------
@@ -454,7 +454,7 @@ def test_emit_phb_plb(tmp_path):
             PLB
             RTS
     """)
-    assert "mem[cpu->sp & 0xFFFF] = cpu->db;" in c
+    assert "smrpg_bus_write8(mem, cpu->sp & 0xFFFF, cpu->db);" in c
     assert "cpu->db = _v;" in c
 
 
@@ -530,7 +530,7 @@ def test_emit_rti(tmp_path):
             .X8
             RTI
     """)
-    assert "cpu->p  = mem[cpu->sp & 0xFFFF];" in c
+    assert "cpu->p  = smrpg_bus_read8(mem, cpu->sp & 0xFFFF);" in c
     assert "return;" in c
 
 
@@ -626,7 +626,7 @@ def test_emit_sty_dp(tmp_path):
             STY.b $20
             RTS
     """)
-    assert "mem[((cpu->dp + 0x20) & 0xFFFF)] = (uint8_t)cpu->y;" in c
+    assert "smrpg_bus_write8(mem, ((cpu->dp + 0x20) & 0xFFFF), (uint8_t)cpu->y);" in c
 
 
 def test_emit_inx_dex(tmp_path):
@@ -717,3 +717,34 @@ def test_emit_rol_a(tmp_path):
             RTS
     """)
     assert "((uint16_t)(cpu->a & 0xFF) << 1) | ((cpu->p & 0x01) ? 1 : 0)" in c
+
+
+# --- M1l: bus-routed reads/writes -------------------------------------
+def test_emit_uses_bus_for_8bit_loads(tmp_path):
+    c = _emit(tmp_path, """
+        ENTRY:
+            .A8
+            .X8
+            LDA.b $10
+            STA.b $20
+            RTS
+    """)
+    # 8-bit reads/writes must route through the bus, not raw mem[].
+    assert "smrpg_bus_read8(mem," in c
+    assert "smrpg_bus_write8(mem," in c
+    # The function body (everything before the wrapper alias) must not
+    # contain bare `mem[` access -- this fixture has no PHA/PLA/PEA, so
+    # nothing legitimate uses the index operator on `mem`.
+    body_after_signature = c.split(") {", 1)[1] if ") {" in c else c
+    body_only = body_after_signature.split("smrpg_first_generated_function")[0]
+    assert "mem[" not in body_only
+
+
+def test_emit_function_signature_uses_bus_type(tmp_path):
+    c = _emit(tmp_path, """
+        ENTRY:
+            .A8
+            .X8
+            RTS
+    """)
+    assert "smrpg_bus_t *mem" in c

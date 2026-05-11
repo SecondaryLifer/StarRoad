@@ -152,35 +152,35 @@ def _ea(insn: Instruction) -> str:
     if insn.mode is AddrMode.ABS_LONG_X:
         return f"((0x{insn.operand:06X} + cpu->x) & 0xFFFFFF)"
     if insn.mode is AddrMode.DP_IND:
-        # ptr = DP+op; addr = db<<16 | mem[ptr] | mem[ptr+1]<<8
+        # ptr = DP+op; addr = db<<16 | bus_read8(ptr) | bus_read8(ptr+1)<<8
         return (
             f"(((cpu->db) << 16) | "
-            f"((uint32_t)mem[((cpu->dp + 0x{insn.operand:02X}) & 0xFFFF)] | "
-            f"((uint32_t)mem[((cpu->dp + 0x{insn.operand:02X} + 1) & 0xFFFF)] << 8)))"
+            f"((uint32_t)smrpg_bus_read8(mem, ((cpu->dp + 0x{insn.operand:02X}) & 0xFFFF)) | "
+            f"((uint32_t)smrpg_bus_read8(mem, ((cpu->dp + 0x{insn.operand:02X} + 1) & 0xFFFF)) << 8)))"
         )
     if insn.mode is AddrMode.DP_IND_Y:
         return (
             f"(((cpu->db) << 16) | "
-            f"(((uint32_t)mem[((cpu->dp + 0x{insn.operand:02X}) & 0xFFFF)] | "
-            f"((uint32_t)mem[((cpu->dp + 0x{insn.operand:02X} + 1) & 0xFFFF)] << 8)) + cpu->y) & 0xFFFF)"
+            f"(((uint32_t)smrpg_bus_read8(mem, ((cpu->dp + 0x{insn.operand:02X}) & 0xFFFF)) | "
+            f"((uint32_t)smrpg_bus_read8(mem, ((cpu->dp + 0x{insn.operand:02X} + 1) & 0xFFFF)) << 8)) + cpu->y) & 0xFFFF)"
         )
     if insn.mode is AddrMode.DP_X_IND:
         return (
             f"(((cpu->db) << 16) | "
-            f"((uint32_t)mem[((cpu->dp + 0x{insn.operand:02X} + cpu->x) & 0xFFFF)] | "
-            f"((uint32_t)mem[((cpu->dp + 0x{insn.operand:02X} + cpu->x + 1) & 0xFFFF)] << 8)))"
+            f"((uint32_t)smrpg_bus_read8(mem, ((cpu->dp + 0x{insn.operand:02X} + cpu->x) & 0xFFFF)) | "
+            f"((uint32_t)smrpg_bus_read8(mem, ((cpu->dp + 0x{insn.operand:02X} + cpu->x + 1) & 0xFFFF)) << 8)))"
         )
     if insn.mode is AddrMode.DP_IND_LONG:
         return (
-            f"((uint32_t)mem[((cpu->dp + 0x{insn.operand:02X}) & 0xFFFF)] | "
-            f"((uint32_t)mem[((cpu->dp + 0x{insn.operand:02X} + 1) & 0xFFFF)] << 8) | "
-            f"((uint32_t)mem[((cpu->dp + 0x{insn.operand:02X} + 2) & 0xFFFF)] << 16))"
+            f"((uint32_t)smrpg_bus_read8(mem, ((cpu->dp + 0x{insn.operand:02X}) & 0xFFFF)) | "
+            f"((uint32_t)smrpg_bus_read8(mem, ((cpu->dp + 0x{insn.operand:02X} + 1) & 0xFFFF)) << 8) | "
+            f"((uint32_t)smrpg_bus_read8(mem, ((cpu->dp + 0x{insn.operand:02X} + 2) & 0xFFFF)) << 16))"
         )
     if insn.mode is AddrMode.DP_IND_LONG_Y:
         return (
-            f"(((uint32_t)mem[((cpu->dp + 0x{insn.operand:02X}) & 0xFFFF)] | "
-            f"((uint32_t)mem[((cpu->dp + 0x{insn.operand:02X} + 1) & 0xFFFF)] << 8) | "
-            f"((uint32_t)mem[((cpu->dp + 0x{insn.operand:02X} + 2) & 0xFFFF)] << 16)) + cpu->y)"
+            f"(((uint32_t)smrpg_bus_read8(mem, ((cpu->dp + 0x{insn.operand:02X}) & 0xFFFF)) | "
+            f"((uint32_t)smrpg_bus_read8(mem, ((cpu->dp + 0x{insn.operand:02X} + 1) & 0xFFFF)) << 8) | "
+            f"((uint32_t)smrpg_bus_read8(mem, ((cpu->dp + 0x{insn.operand:02X} + 2) & 0xFFFF)) << 16)) + cpu->y)"
         )
     raise TranspileError(f"no EA for {insn}")
 
@@ -214,7 +214,7 @@ def _emit_insn(insn: Instruction) -> str:
                 f"    cpu->a = {v};\n"
                 + _set_zn16("cpu->a")
             )
-        v = f"0x{insn.operand:02X}" if insn.mode is AddrMode.IMM else f"mem[{_ea(insn)}]"
+        v = f"0x{insn.operand:02X}" if insn.mode is AddrMode.IMM else f"smrpg_bus_read8(mem, {_ea(insn)})"
         return (
             f"    cpu->a = (cpu->a & 0xFF00) | ({v});\n"
             + _set_zn8("cpu->a")
@@ -229,7 +229,7 @@ def _emit_insn(insn: Instruction) -> str:
                 f"    cpu->x = {v};\n"
                 + _set_zn16("cpu->x")
             )
-        v = f"0x{insn.operand:02X}" if insn.mode is AddrMode.IMM else f"mem[{_ea(insn)}]"
+        v = f"0x{insn.operand:02X}" if insn.mode is AddrMode.IMM else f"smrpg_bus_read8(mem, {_ea(insn)})"
         return (
             f"    cpu->x = (cpu->x & 0xFF00) | ({v});\n"
             + _set_zn8("cpu->x")
@@ -237,11 +237,11 @@ def _emit_insn(insn: Instruction) -> str:
     if op == "STA":
         if insn.a_width == 16:
             return f"    STORE16(mem, {_ea(insn)}, cpu->a);\n"
-        return f"    mem[{_ea(insn)}] = (uint8_t)cpu->a;\n"
+        return f"    smrpg_bus_write8(mem, {_ea(insn)}, (uint8_t)cpu->a);\n"
     if op == "STX":
         if insn.x_width == 16:
             return f"    STORE16(mem, {_ea(insn)}, cpu->x);\n"
-        return f"    mem[{_ea(insn)}] = (uint8_t)cpu->x;\n"
+        return f"    smrpg_bus_write8(mem, {_ea(insn)}, (uint8_t)cpu->x);\n"
     if op == "INC":
         if insn.a_width == 16:
             return (
@@ -279,22 +279,22 @@ def _emit_insn(insn: Instruction) -> str:
     if op == "PHA":
         if insn.a_width == 16:
             return (
-                "    mem[cpu->sp & 0xFFFF] = (uint8_t)(cpu->a >> 8);\n"
+                "    smrpg_bus_write8(mem, cpu->sp & 0xFFFF, (uint8_t)(cpu->a >> 8));\n"
                 "    cpu->sp = (cpu->sp - 1) & 0xFFFF;\n"
-                "    mem[cpu->sp & 0xFFFF] = (uint8_t)cpu->a;\n"
+                "    smrpg_bus_write8(mem, cpu->sp & 0xFFFF, (uint8_t)cpu->a);\n"
                 "    cpu->sp = (cpu->sp - 1) & 0xFFFF;\n"
             )
         return (
-            "    mem[cpu->sp & 0xFFFF] = (uint8_t)cpu->a;\n"
+            "    smrpg_bus_write8(mem, cpu->sp & 0xFFFF, (uint8_t)cpu->a);\n"
             "    cpu->sp = (cpu->sp - 1) & 0xFFFF;\n"
         )
     if op == "PLA":
         if insn.a_width == 16:
             return (
                 "    cpu->sp = (cpu->sp + 1) & 0xFFFF;\n"
-                "    { uint8_t _lo = mem[cpu->sp & 0xFFFF];\n"
+                "    { uint8_t _lo = smrpg_bus_read8(mem, cpu->sp & 0xFFFF);\n"
                 "      cpu->sp = (cpu->sp + 1) & 0xFFFF;\n"
-                "      uint8_t _hi = mem[cpu->sp & 0xFFFF];\n"
+                "      uint8_t _hi = smrpg_bus_read8(mem, cpu->sp & 0xFFFF);\n"
                 "      uint16_t _v = ((uint16_t)_hi << 8) | _lo;\n"
                 "      cpu->a = _v;\n"
                 "      cpu->p = (cpu->p & ~0x82) | (_v == 0 ? 0x02 : 0)\n"
@@ -302,19 +302,19 @@ def _emit_insn(insn: Instruction) -> str:
             )
         return (
             "    cpu->sp = (cpu->sp + 1) & 0xFFFF;\n"
-            "    { uint8_t _v = mem[cpu->sp & 0xFFFF];\n"
+            "    { uint8_t _v = smrpg_bus_read8(mem, cpu->sp & 0xFFFF);\n"
             "      cpu->a = (cpu->a & 0xFF00) | _v;\n"
             "      cpu->p = (cpu->p & ~0x82) | (_v == 0 ? 0x02 : 0) | (_v & 0x80); }\n"
         )
     if op == "PHP":
         return (
-            "    mem[cpu->sp & 0xFFFF] = cpu->p;\n"
+            "    smrpg_bus_write8(mem, cpu->sp & 0xFFFF, cpu->p);\n"
             "    cpu->sp = (cpu->sp - 1) & 0xFFFF;\n"
         )
     if op == "PLP":
         return (
             "    cpu->sp = (cpu->sp + 1) & 0xFFFF;\n"
-            "    cpu->p = mem[cpu->sp & 0xFFFF];\n"
+            "    cpu->p = smrpg_bus_read8(mem, cpu->sp & 0xFFFF);\n"
         )
 
     # --- M1b: arithmetic ---
@@ -340,7 +340,7 @@ def _emit_insn(insn: Instruction) -> str:
                 "    }\n"
             )
         v_expr = (f"0x{insn.operand:02X}" if insn.mode is AddrMode.IMM
-                  else f"mem[{_ea(insn)}]")
+                  else f"smrpg_bus_read8(mem, {_ea(insn)})")
         if op == "SBC":
             v_expr = f"((uint8_t)({v_expr}) ^ 0xFF)"
         return (
@@ -370,7 +370,7 @@ def _emit_insn(insn: Instruction) -> str:
                 + _set_zn16("cpu->a")
             )
         v_expr = (f"0x{insn.operand:02X}" if insn.mode is AddrMode.IMM
-                  else f"mem[{_ea(insn)}]")
+                  else f"smrpg_bus_read8(mem, {_ea(insn)})")
         return (
             f"    cpu->a = (cpu->a & 0xFF00) | (((uint8_t)cpu->a) {c_op} ((uint8_t)({v_expr})));\n"
             + _set_zn8("cpu->a")
@@ -380,7 +380,7 @@ def _emit_insn(insn: Instruction) -> str:
     if op == "STZ":
         if insn.a_width == 16:
             return f"    STORE16(mem, {_ea(insn)}, 0);\n"
-        return f"    mem[{_ea(insn)}] = 0;\n"
+        return f"    smrpg_bus_write8(mem, {_ea(insn)}, 0);\n"
 
     if op in ("CMP", "CPX", "CPY"):
         reg = {"CMP": "cpu->a", "CPX": "cpu->x", "CPY": "cpu->y"}[op]
@@ -400,7 +400,7 @@ def _emit_insn(insn: Instruction) -> str:
                 "    }\n"
             )
         v_expr = (f"0x{insn.operand:02X}" if insn.mode is AddrMode.IMM
-                  else f"mem[{_ea(insn)}]")
+                  else f"smrpg_bus_read8(mem, {_ea(insn)})")
         return (
             "    {\n"
             f"      uint8_t _a = (uint8_t)({reg});\n"
@@ -467,13 +467,13 @@ def _emit_insn(insn: Instruction) -> str:
         return (
             "    {\n"
             f"      uint16_t _ea = {_ea(insn)};\n"
-            "      uint8_t _v = mem[_ea];\n"
+            "      uint8_t _v = smrpg_bus_read8(mem, _ea);\n"
             "      uint8_t _r = (uint8_t)(_v << 1);\n"
             "      cpu->p = (cpu->p & ~0x83)\n"
             "             | ((_v & 0x80) ? 0x01 : 0)\n"
             "             | (_r == 0 ? 0x02 : 0)\n"
             "             | (_r & 0x80);\n"
-            "      mem[_ea] = _r;\n"
+            "      smrpg_bus_write8(mem, _ea, _r);\n"
             "    }\n"
         )
     if op == "LSR":
@@ -514,12 +514,12 @@ def _emit_insn(insn: Instruction) -> str:
         return (
             "    {\n"
             f"      uint16_t _ea = {_ea(insn)};\n"
-            "      uint8_t _v = mem[_ea];\n"
+            "      uint8_t _v = smrpg_bus_read8(mem, _ea);\n"
             "      uint8_t _r = (uint8_t)(_v >> 1);\n"
             "      cpu->p = (cpu->p & ~0x83)\n"
             "             | ((_v & 0x01) ? 0x01 : 0)\n"
             "             | (_r == 0 ? 0x02 : 0);\n"
-            "      mem[_ea] = _r;\n"
+            "      smrpg_bus_write8(mem, _ea, _r);\n"
             "    }\n"
         )
 
@@ -568,14 +568,14 @@ def _emit_insn(insn: Instruction) -> str:
         return (
             "    {\n"
             f"      uint16_t _ea = {_ea(insn)};\n"
-            "      uint8_t _v = mem[_ea];\n"
+            "      uint8_t _v = smrpg_bus_read8(mem, _ea);\n"
             "      uint8_t _ci = (cpu->p & 0x01) ? 0x80 : 0;\n"
             "      uint8_t _r = (uint8_t)((_v >> 1) | _ci);\n"
             "      cpu->p = (cpu->p & ~0x83)\n"
             "             | ((_v & 0x01) ? 0x01 : 0)\n"
             "             | (_r == 0 ? 0x02 : 0)\n"
             "             | (_r & 0x80);\n"
-            "      mem[_ea] = _r;\n"
+            "      smrpg_bus_write8(mem, _ea, _r);\n"
             "    }\n"
         )
 
@@ -619,13 +619,13 @@ def _emit_insn(insn: Instruction) -> str:
         return (
             "    {\n"
             f"      uint16_t _ea = {_ea(insn)};\n"
-            "      uint16_t _t = ((uint16_t)mem[_ea] << 1) | ((cpu->p & 0x01) ? 1 : 0);\n"
+            "      uint16_t _t = ((uint16_t)smrpg_bus_read8(mem, _ea) << 1) | ((cpu->p & 0x01) ? 1 : 0);\n"
             "      uint8_t _r = (uint8_t)_t;\n"
             "      cpu->p = (cpu->p & ~0x83)\n"
             "             | ((_t & 0x100) ? 0x01 : 0)\n"
             "             | (_r == 0 ? 0x02 : 0)\n"
             "             | (_r & 0x80);\n"
-            "      mem[_ea] = _r;\n"
+            "      smrpg_bus_write8(mem, _ea, _r);\n"
             "    }\n"
         )
 
@@ -706,34 +706,34 @@ def _emit_insn(insn: Instruction) -> str:
     # --- M1f: misc stack ---
     if op == "PHB":
         return (
-            "    mem[cpu->sp & 0xFFFF] = cpu->db;\n"
+            "    smrpg_bus_write8(mem, cpu->sp & 0xFFFF, cpu->db);\n"
             "    cpu->sp = (cpu->sp - 1) & 0xFFFF;\n"
         )
     if op == "PLB":
         return (
             "    cpu->sp = (cpu->sp + 1) & 0xFFFF;\n"
-            "    { uint8_t _v = mem[cpu->sp & 0xFFFF];\n"
+            "    { uint8_t _v = smrpg_bus_read8(mem, cpu->sp & 0xFFFF);\n"
             "      cpu->db = _v;\n"
             "      cpu->p = (cpu->p & ~0x82) | (_v == 0 ? 0x02 : 0) | (_v & 0x80); }\n"
         )
     if op == "PHK":
         return (
-            "    mem[cpu->sp & 0xFFFF] = cpu->pb;\n"
+            "    smrpg_bus_write8(mem, cpu->sp & 0xFFFF, cpu->pb);\n"
             "    cpu->sp = (cpu->sp - 1) & 0xFFFF;\n"
         )
     if op == "PHD":
         return (
-            "    mem[cpu->sp & 0xFFFF] = (uint8_t)(cpu->dp >> 8);\n"
+            "    smrpg_bus_write8(mem, cpu->sp & 0xFFFF, (uint8_t)(cpu->dp >> 8));\n"
             "    cpu->sp = (cpu->sp - 1) & 0xFFFF;\n"
-            "    mem[cpu->sp & 0xFFFF] = (uint8_t)cpu->dp;\n"
+            "    smrpg_bus_write8(mem, cpu->sp & 0xFFFF, (uint8_t)cpu->dp);\n"
             "    cpu->sp = (cpu->sp - 1) & 0xFFFF;\n"
         )
     if op == "PLD":
         return (
             "    cpu->sp = (cpu->sp + 1) & 0xFFFF;\n"
-            "    { uint8_t _lo = mem[cpu->sp & 0xFFFF];\n"
+            "    { uint8_t _lo = smrpg_bus_read8(mem, cpu->sp & 0xFFFF);\n"
             "      cpu->sp = (cpu->sp + 1) & 0xFFFF;\n"
-            "      uint8_t _hi = mem[cpu->sp & 0xFFFF];\n"
+            "      uint8_t _hi = smrpg_bus_read8(mem, cpu->sp & 0xFFFF);\n"
             "      cpu->dp = ((uint16_t)_hi << 8) | _lo;\n"
             "      cpu->p = (cpu->p & ~0x82) | (cpu->dp == 0 ? 0x02 : 0)\n"
             "             | ((cpu->dp & 0x8000) ? 0x80 : 0); }\n"
@@ -741,22 +741,22 @@ def _emit_insn(insn: Instruction) -> str:
     if op == "PHX":
         if insn.x_width == 16:
             return (
-                "    mem[cpu->sp & 0xFFFF] = (uint8_t)(cpu->x >> 8);\n"
+                "    smrpg_bus_write8(mem, cpu->sp & 0xFFFF, (uint8_t)(cpu->x >> 8));\n"
                 "    cpu->sp = (cpu->sp - 1) & 0xFFFF;\n"
-                "    mem[cpu->sp & 0xFFFF] = (uint8_t)cpu->x;\n"
+                "    smrpg_bus_write8(mem, cpu->sp & 0xFFFF, (uint8_t)cpu->x);\n"
                 "    cpu->sp = (cpu->sp - 1) & 0xFFFF;\n"
             )
         return (
-            "    mem[cpu->sp & 0xFFFF] = (uint8_t)cpu->x;\n"
+            "    smrpg_bus_write8(mem, cpu->sp & 0xFFFF, (uint8_t)cpu->x);\n"
             "    cpu->sp = (cpu->sp - 1) & 0xFFFF;\n"
         )
     if op == "PLX":
         if insn.x_width == 16:
             return (
                 "    cpu->sp = (cpu->sp + 1) & 0xFFFF;\n"
-                "    { uint8_t _lo = mem[cpu->sp & 0xFFFF];\n"
+                "    { uint8_t _lo = smrpg_bus_read8(mem, cpu->sp & 0xFFFF);\n"
                 "      cpu->sp = (cpu->sp + 1) & 0xFFFF;\n"
-                "      uint8_t _hi = mem[cpu->sp & 0xFFFF];\n"
+                "      uint8_t _hi = smrpg_bus_read8(mem, cpu->sp & 0xFFFF);\n"
                 "      uint16_t _v = ((uint16_t)_hi << 8) | _lo;\n"
                 "      cpu->x = _v;\n"
                 "      cpu->p = (cpu->p & ~0x82) | (_v == 0 ? 0x02 : 0)\n"
@@ -764,29 +764,29 @@ def _emit_insn(insn: Instruction) -> str:
             )
         return (
             "    cpu->sp = (cpu->sp + 1) & 0xFFFF;\n"
-            "    { uint8_t _v = mem[cpu->sp & 0xFFFF];\n"
+            "    { uint8_t _v = smrpg_bus_read8(mem, cpu->sp & 0xFFFF);\n"
             "      cpu->x = (cpu->x & 0xFF00) | _v;\n"
             "      cpu->p = (cpu->p & ~0x82) | (_v == 0 ? 0x02 : 0) | (_v & 0x80); }\n"
         )
     if op == "PHY":
         if insn.x_width == 16:
             return (
-                "    mem[cpu->sp & 0xFFFF] = (uint8_t)(cpu->y >> 8);\n"
+                "    smrpg_bus_write8(mem, cpu->sp & 0xFFFF, (uint8_t)(cpu->y >> 8));\n"
                 "    cpu->sp = (cpu->sp - 1) & 0xFFFF;\n"
-                "    mem[cpu->sp & 0xFFFF] = (uint8_t)cpu->y;\n"
+                "    smrpg_bus_write8(mem, cpu->sp & 0xFFFF, (uint8_t)cpu->y);\n"
                 "    cpu->sp = (cpu->sp - 1) & 0xFFFF;\n"
             )
         return (
-            "    mem[cpu->sp & 0xFFFF] = (uint8_t)cpu->y;\n"
+            "    smrpg_bus_write8(mem, cpu->sp & 0xFFFF, (uint8_t)cpu->y);\n"
             "    cpu->sp = (cpu->sp - 1) & 0xFFFF;\n"
         )
     if op == "PLY":
         if insn.x_width == 16:
             return (
                 "    cpu->sp = (cpu->sp + 1) & 0xFFFF;\n"
-                "    { uint8_t _lo = mem[cpu->sp & 0xFFFF];\n"
+                "    { uint8_t _lo = smrpg_bus_read8(mem, cpu->sp & 0xFFFF);\n"
                 "      cpu->sp = (cpu->sp + 1) & 0xFFFF;\n"
-                "      uint8_t _hi = mem[cpu->sp & 0xFFFF];\n"
+                "      uint8_t _hi = smrpg_bus_read8(mem, cpu->sp & 0xFFFF);\n"
                 "      uint16_t _v = ((uint16_t)_hi << 8) | _lo;\n"
                 "      cpu->y = _v;\n"
                 "      cpu->p = (cpu->p & ~0x82) | (_v == 0 ? 0x02 : 0)\n"
@@ -794,16 +794,16 @@ def _emit_insn(insn: Instruction) -> str:
             )
         return (
             "    cpu->sp = (cpu->sp + 1) & 0xFFFF;\n"
-            "    { uint8_t _v = mem[cpu->sp & 0xFFFF];\n"
+            "    { uint8_t _v = smrpg_bus_read8(mem, cpu->sp & 0xFFFF);\n"
             "      cpu->y = (cpu->y & 0xFF00) | _v;\n"
             "      cpu->p = (cpu->p & ~0x82) | (_v == 0 ? 0x02 : 0) | (_v & 0x80); }\n"
         )
     if op == "PEA":
         v = insn.operand & 0xFFFF
         return (
-            f"    mem[cpu->sp & 0xFFFF] = 0x{(v >> 8) & 0xFF:02X};\n"
+            f"    smrpg_bus_write8(mem, cpu->sp & 0xFFFF, 0x{(v >> 8) & 0xFF:02X});\n"
             "    cpu->sp = (cpu->sp - 1) & 0xFFFF;\n"
-            f"    mem[cpu->sp & 0xFFFF] = 0x{v & 0xFF:02X};\n"
+            f"    smrpg_bus_write8(mem, cpu->sp & 0xFFFF, 0x{v & 0xFF:02X});\n"
             "    cpu->sp = (cpu->sp - 1) & 0xFFFF;\n"
         )
     if op == "PEI":
@@ -812,19 +812,19 @@ def _emit_insn(insn: Instruction) -> str:
         return (
             "    {\n"
             f"      uint16_t _addr = {ea};\n"
-            "      uint16_t _v = (uint16_t)mem[_addr] | ((uint16_t)mem[_addr + 1] << 8);\n"
-            "      mem[cpu->sp & 0xFFFF] = (uint8_t)(_v >> 8);\n"
+            "      uint16_t _v = (uint16_t)smrpg_bus_read8(mem, _addr) | ((uint16_t)smrpg_bus_read8(mem, _addr + 1) << 8);\n"
+            "      smrpg_bus_write8(mem, cpu->sp & 0xFFFF, (uint8_t)(_v >> 8));\n"
             "      cpu->sp = (cpu->sp - 1) & 0xFFFF;\n"
-            "      mem[cpu->sp & 0xFFFF] = (uint8_t)_v;\n"
+            "      smrpg_bus_write8(mem, cpu->sp & 0xFFFF, (uint8_t)_v);\n"
             "      cpu->sp = (cpu->sp - 1) & 0xFFFF;\n"
             "    }\n"
         )
     if op == "PER":
         # Refsim pushes 0x0000. Emit the same -- real PER use is rare.
         return (
-            "    mem[cpu->sp & 0xFFFF] = 0;\n"
+            "    smrpg_bus_write8(mem, cpu->sp & 0xFFFF, 0);\n"
             "    cpu->sp = (cpu->sp - 1) & 0xFFFF;\n"
-            "    mem[cpu->sp & 0xFFFF] = 0;\n"
+            "    smrpg_bus_write8(mem, cpu->sp & 0xFFFF, 0);\n"
             "    cpu->sp = (cpu->sp - 1) & 0xFFFF;\n"
         )
 
@@ -857,7 +857,7 @@ def _emit_insn(insn: Instruction) -> str:
             )
         return (
             "    {\n"
-            f"      uint8_t _v = mem[{_ea(insn)}];\n"
+            f"      uint8_t _v = smrpg_bus_read8(mem, {_ea(insn)});\n"
             "      cpu->p = (cpu->p & ~0xC2)\n"
             "             | (((uint8_t)cpu->a & _v) == 0 ? 0x02 : 0)\n"
             "             | ((_v & 0x80) ? 0x80 : 0)\n"
@@ -877,9 +877,9 @@ def _emit_insn(insn: Instruction) -> str:
         return (
             "    {\n"
             f"      uint16_t _ea = {_ea(insn)};\n"
-            "      uint8_t _v = mem[_ea];\n"
+            "      uint8_t _v = smrpg_bus_read8(mem, _ea);\n"
             "      cpu->p = (cpu->p & ~0x02) | (((uint8_t)cpu->a & _v) == 0 ? 0x02 : 0);\n"
-            "      mem[_ea] = (uint8_t)(_v & ~(uint8_t)cpu->a);\n"
+            "      smrpg_bus_write8(mem, _ea, (uint8_t)(_v & ~(uint8_t)cpu->a));\n"
             "    }\n"
         )
     if op == "TSB":
@@ -895,9 +895,9 @@ def _emit_insn(insn: Instruction) -> str:
         return (
             "    {\n"
             f"      uint16_t _ea = {_ea(insn)};\n"
-            "      uint8_t _v = mem[_ea];\n"
+            "      uint8_t _v = smrpg_bus_read8(mem, _ea);\n"
             "      cpu->p = (cpu->p & ~0x02) | (((uint8_t)cpu->a & _v) == 0 ? 0x02 : 0);\n"
-            "      mem[_ea] = (uint8_t)(_v | (uint8_t)cpu->a);\n"
+            "      smrpg_bus_write8(mem, _ea, (uint8_t)(_v | (uint8_t)cpu->a));\n"
             "    }\n"
         )
 
@@ -913,7 +913,7 @@ def _emit_insn(insn: Instruction) -> str:
         # The C call stack handles the actual return; we only restore P.
         return (
             "    cpu->sp = (cpu->sp + 1) & 0xFFFF;\n"
-            "    cpu->p  = mem[cpu->sp & 0xFFFF];\n"
+            "    cpu->p  = smrpg_bus_read8(mem, cpu->sp & 0xFFFF);\n"
             "    cpu->sp = (cpu->sp + 3) & 0xFFFF;   /* discard PCL/PCH/PB */\n"
             "    return;\n"
         )
@@ -936,7 +936,7 @@ def _emit_insn(insn: Instruction) -> str:
             "      while (_count--) {\n"
             f"        uint32_t _src = (0x{src_bank:02X} << 16) | (cpu->x & 0xFFFF);\n"
             f"        uint32_t _dst = (0x{dst_bank:02X} << 16) | (cpu->y & 0xFFFF);\n"
-            "        mem[_dst & 0xFFFFFF] = mem[_src & 0xFFFFFF];\n"
+            "        smrpg_bus_write8(mem, _dst & 0xFFFFFF, smrpg_bus_read8(mem, _src & 0xFFFFFF));\n"
             f"        cpu->x = (cpu->x {step}) & 0xFFFF;\n"
             f"        cpu->y = (cpu->y {step}) & 0xFFFF;\n"
             "      }\n"
@@ -953,7 +953,7 @@ def _emit_insn(insn: Instruction) -> str:
                 f"    cpu->y = (uint16_t)({v});\n"
                 + _set_zn16("cpu->y")
             )
-        v = f"0x{insn.operand:02X}" if insn.mode is AddrMode.IMM else f"mem[{_ea(insn)}]"
+        v = f"0x{insn.operand:02X}" if insn.mode is AddrMode.IMM else f"smrpg_bus_read8(mem, {_ea(insn)})"
         return (
             f"    cpu->y = (cpu->y & 0xFF00) | ({v});\n"
             + _set_zn8("cpu->y")
@@ -961,7 +961,7 @@ def _emit_insn(insn: Instruction) -> str:
     if op == "STY":
         if insn.x_width == 16:
             return f"    STORE16(mem, {_ea(insn)}, cpu->y);\n"
-        return f"    mem[{_ea(insn)}] = (uint8_t)cpu->y;\n"
+        return f"    smrpg_bus_write8(mem, {_ea(insn)}, (uint8_t)cpu->y);\n"
 
     # --- M1h: index increments / decrements ---
     if op == "INX":
@@ -1029,8 +1029,8 @@ def emit_routine(asm_path: Path, label: str, out_dir: Path) -> tuple[Path, Path]
     """Decode *label* in *asm_path* and emit a C function for it.
 
     The function is named ``smrpg_<label>`` and takes
-    (cpu816_t *cpu, uint8_t *mem). In-routine branch targets get C labels
-    of the form ``L_<name>:``.
+    (cpu816_t *cpu, smrpg_bus_t *mem). In-routine branch targets get C
+    labels of the form ``L_<name>:``.
     """
     if not _IDENT_RE.match(label):
         raise TranspileError(f"label name {label!r} is not a valid C identifier")
@@ -1091,10 +1091,11 @@ def emit_routine(asm_path: Path, label: str, out_dir: Path) -> tuple[Path, Path]
         "\n"
         "#include <stdint.h>\n"
         '#include "cpu/cpu816.h"\n'
+        '#include "cpu/cpu816_bus.h"\n'
         '#include "cpu/cpu816_widths.h"\n'
         "\n"
-        f"void {fn}(cpu816_t *cpu, uint8_t *mem);\n"
-        + "".join(f"void smrpg_{t}(cpu816_t *cpu, uint8_t *mem);\n"
+        f"void {fn}(cpu816_t *cpu, smrpg_bus_t *mem);\n"
+        + "".join(f"void smrpg_{t}(cpu816_t *cpu, smrpg_bus_t *mem);\n"
                   for t in sorted(call_targets))
         + "void smrpg_first_generated_function(cpu816_t *cpu);\n"
         "\n"
@@ -1105,16 +1106,24 @@ def emit_routine(asm_path: Path, label: str, out_dir: Path) -> tuple[Path, Path]
         '#include "smrpg_generated.h"\n'
         "\n"
         f"/* Source: {asm_path}:{label} */\n"
-        f"void {fn}(cpu816_t *cpu, uint8_t *mem) {{\n"
+        f"void {fn}(cpu816_t *cpu, smrpg_bus_t *mem) {{\n"
         + "".join(body_parts)
         + "}\n"
         "\n"
-        "/* M0-compatible alias -- M1a routines now take a mem bus, but the\n"
-        " * 3DS runtime still expects the legacy single-arg entry. Keep a\n"
-        " * thin wrapper so source/main.c keeps linking. */\n"
-        "static uint8_t _smrpg_stub_mem[256];\n"
+        "/* M0-compatible alias -- M1l routines now take a smrpg_bus_t, but\n"
+        " * the 3DS runtime still expects the legacy single-arg entry. Keep a\n"
+        " * thin wrapper that constructs a stub bus around a flat byte buffer\n"
+        " * so source/main.c keeps linking. The buffer covers the full 24-bit\n"
+        " * address space; on New 3DS that's a ~16 MB BSS allocation. */\n"
+        "static uint8_t _smrpg_stub_ram[SMRPG_BUS_SIZE];\n"
+        "static smrpg_bus_t _smrpg_stub_bus;\n"
+        "static int _smrpg_stub_bus_inited = 0;\n"
         "void smrpg_first_generated_function(cpu816_t *cpu) {\n"
-        f"    {fn}(cpu, _smrpg_stub_mem);\n"
+        "    if (!_smrpg_stub_bus_inited) {\n"
+        "        smrpg_bus_init(&_smrpg_stub_bus, _smrpg_stub_ram);\n"
+        "        _smrpg_stub_bus_inited = 1;\n"
+        "    }\n"
+        f"    {fn}(cpu, &_smrpg_stub_bus);\n"
         "}\n"
     )
     h_path.write_text(h_text)
