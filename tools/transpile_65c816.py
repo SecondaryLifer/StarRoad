@@ -497,6 +497,283 @@ def _emit_insn(insn: Instruction) -> str:
     if op == "RTL":
         return "    return;\n"
 
+    # --- M1f: transfers ---
+    # The C emitter mirrors refsim semantics. Width-sensitive ones gate on insn.a_width/x_width.
+    if op == "TXA":
+        if insn.a_width == 16:
+            return "    cpu->a = cpu->x;\n" + _set_zn16("cpu->a")
+        return (
+            "    cpu->a = (cpu->a & 0xFF00) | (cpu->x & 0xFF);\n"
+            + _set_zn8("cpu->a")
+        )
+    if op == "TAX":
+        if insn.x_width == 16:
+            return "    cpu->x = cpu->a;\n" + _set_zn16("cpu->x")
+        return (
+            "    cpu->x = (cpu->x & 0xFF00) | (cpu->a & 0xFF);\n"
+            + _set_zn8("cpu->x")
+        )
+    if op == "TYA":
+        if insn.a_width == 16:
+            return "    cpu->a = cpu->y;\n" + _set_zn16("cpu->a")
+        return (
+            "    cpu->a = (cpu->a & 0xFF00) | (cpu->y & 0xFF);\n"
+            + _set_zn8("cpu->a")
+        )
+    if op == "TAY":
+        if insn.x_width == 16:
+            return "    cpu->y = cpu->a;\n" + _set_zn16("cpu->y")
+        return (
+            "    cpu->y = (cpu->y & 0xFF00) | (cpu->a & 0xFF);\n"
+            + _set_zn8("cpu->y")
+        )
+    if op == "TXS":
+        return "    cpu->sp = cpu->x;\n"   # native mode: full 16-bit copy, no flags
+    if op == "TSX":
+        if insn.x_width == 16:
+            return "    cpu->x = cpu->sp;\n" + _set_zn16("cpu->x")
+        return (
+            "    cpu->x = (cpu->x & 0xFF00) | (cpu->sp & 0xFF);\n"
+            + _set_zn8("cpu->x")
+        )
+    if op == "TXY":
+        if insn.x_width == 16:
+            return "    cpu->y = cpu->x;\n" + _set_zn16("cpu->y")
+        return (
+            "    cpu->y = (cpu->y & 0xFF00) | (cpu->x & 0xFF);\n"
+            + _set_zn8("cpu->y")
+        )
+    if op == "TYX":
+        if insn.x_width == 16:
+            return "    cpu->x = cpu->y;\n" + _set_zn16("cpu->x")
+        return (
+            "    cpu->x = (cpu->x & 0xFF00) | (cpu->y & 0xFF);\n"
+            + _set_zn8("cpu->x")
+        )
+    if op == "TCD":
+        return "    cpu->dp = cpu->a;\n" + _set_zn16("cpu->dp")
+    if op == "TDC":
+        return "    cpu->a = cpu->dp;\n" + _set_zn16("cpu->a")
+    if op == "TCS":
+        return "    cpu->sp = cpu->a;\n"   # no flags
+    if op == "TSC":
+        return "    cpu->a = cpu->sp;\n" + _set_zn16("cpu->a")
+
+    # --- M1f: misc stack ---
+    if op == "PHB":
+        return (
+            "    mem[cpu->sp & 0xFFFF] = cpu->db;\n"
+            "    cpu->sp = (cpu->sp - 1) & 0xFFFF;\n"
+        )
+    if op == "PLB":
+        return (
+            "    cpu->sp = (cpu->sp + 1) & 0xFFFF;\n"
+            "    { uint8_t _v = mem[cpu->sp & 0xFFFF];\n"
+            "      cpu->db = _v;\n"
+            "      cpu->p = (cpu->p & ~0x82) | (_v == 0 ? 0x02 : 0) | (_v & 0x80); }\n"
+        )
+    if op == "PHK":
+        return (
+            "    mem[cpu->sp & 0xFFFF] = cpu->pb;\n"
+            "    cpu->sp = (cpu->sp - 1) & 0xFFFF;\n"
+        )
+    if op == "PHD":
+        return (
+            "    mem[cpu->sp & 0xFFFF] = (uint8_t)(cpu->dp >> 8);\n"
+            "    cpu->sp = (cpu->sp - 1) & 0xFFFF;\n"
+            "    mem[cpu->sp & 0xFFFF] = (uint8_t)cpu->dp;\n"
+            "    cpu->sp = (cpu->sp - 1) & 0xFFFF;\n"
+        )
+    if op == "PLD":
+        return (
+            "    cpu->sp = (cpu->sp + 1) & 0xFFFF;\n"
+            "    { uint8_t _lo = mem[cpu->sp & 0xFFFF];\n"
+            "      cpu->sp = (cpu->sp + 1) & 0xFFFF;\n"
+            "      uint8_t _hi = mem[cpu->sp & 0xFFFF];\n"
+            "      cpu->dp = ((uint16_t)_hi << 8) | _lo;\n"
+            "      cpu->p = (cpu->p & ~0x82) | (cpu->dp == 0 ? 0x02 : 0)\n"
+            "             | ((cpu->dp & 0x8000) ? 0x80 : 0); }\n"
+        )
+    if op == "PHX":
+        if insn.x_width == 16:
+            return (
+                "    mem[cpu->sp & 0xFFFF] = (uint8_t)(cpu->x >> 8);\n"
+                "    cpu->sp = (cpu->sp - 1) & 0xFFFF;\n"
+                "    mem[cpu->sp & 0xFFFF] = (uint8_t)cpu->x;\n"
+                "    cpu->sp = (cpu->sp - 1) & 0xFFFF;\n"
+            )
+        return (
+            "    mem[cpu->sp & 0xFFFF] = (uint8_t)cpu->x;\n"
+            "    cpu->sp = (cpu->sp - 1) & 0xFFFF;\n"
+        )
+    if op == "PLX":
+        if insn.x_width == 16:
+            return (
+                "    cpu->sp = (cpu->sp + 1) & 0xFFFF;\n"
+                "    { uint8_t _lo = mem[cpu->sp & 0xFFFF];\n"
+                "      cpu->sp = (cpu->sp + 1) & 0xFFFF;\n"
+                "      uint8_t _hi = mem[cpu->sp & 0xFFFF];\n"
+                "      uint16_t _v = ((uint16_t)_hi << 8) | _lo;\n"
+                "      cpu->x = _v;\n"
+                "      cpu->p = (cpu->p & ~0x82) | (_v == 0 ? 0x02 : 0)\n"
+                "             | ((_v & 0x8000) ? 0x80 : 0); }\n"
+            )
+        return (
+            "    cpu->sp = (cpu->sp + 1) & 0xFFFF;\n"
+            "    { uint8_t _v = mem[cpu->sp & 0xFFFF];\n"
+            "      cpu->x = (cpu->x & 0xFF00) | _v;\n"
+            "      cpu->p = (cpu->p & ~0x82) | (_v == 0 ? 0x02 : 0) | (_v & 0x80); }\n"
+        )
+    if op == "PHY":
+        if insn.x_width == 16:
+            return (
+                "    mem[cpu->sp & 0xFFFF] = (uint8_t)(cpu->y >> 8);\n"
+                "    cpu->sp = (cpu->sp - 1) & 0xFFFF;\n"
+                "    mem[cpu->sp & 0xFFFF] = (uint8_t)cpu->y;\n"
+                "    cpu->sp = (cpu->sp - 1) & 0xFFFF;\n"
+            )
+        return (
+            "    mem[cpu->sp & 0xFFFF] = (uint8_t)cpu->y;\n"
+            "    cpu->sp = (cpu->sp - 1) & 0xFFFF;\n"
+        )
+    if op == "PLY":
+        if insn.x_width == 16:
+            return (
+                "    cpu->sp = (cpu->sp + 1) & 0xFFFF;\n"
+                "    { uint8_t _lo = mem[cpu->sp & 0xFFFF];\n"
+                "      cpu->sp = (cpu->sp + 1) & 0xFFFF;\n"
+                "      uint8_t _hi = mem[cpu->sp & 0xFFFF];\n"
+                "      uint16_t _v = ((uint16_t)_hi << 8) | _lo;\n"
+                "      cpu->y = _v;\n"
+                "      cpu->p = (cpu->p & ~0x82) | (_v == 0 ? 0x02 : 0)\n"
+                "             | ((_v & 0x8000) ? 0x80 : 0); }\n"
+            )
+        return (
+            "    cpu->sp = (cpu->sp + 1) & 0xFFFF;\n"
+            "    { uint8_t _v = mem[cpu->sp & 0xFFFF];\n"
+            "      cpu->y = (cpu->y & 0xFF00) | _v;\n"
+            "      cpu->p = (cpu->p & ~0x82) | (_v == 0 ? 0x02 : 0) | (_v & 0x80); }\n"
+        )
+    if op == "PEA":
+        v = insn.operand & 0xFFFF
+        return (
+            f"    mem[cpu->sp & 0xFFFF] = 0x{(v >> 8) & 0xFF:02X};\n"
+            "    cpu->sp = (cpu->sp - 1) & 0xFFFF;\n"
+            f"    mem[cpu->sp & 0xFFFF] = 0x{v & 0xFF:02X};\n"
+            "    cpu->sp = (cpu->sp - 1) & 0xFFFF;\n"
+        )
+    if op == "PEI":
+        # Read 16-bit value at DP + operand, push.
+        ea = f"((cpu->dp + 0x{insn.operand & 0xFF:02X}) & 0xFFFF)"
+        return (
+            "    {\n"
+            f"      uint16_t _addr = {ea};\n"
+            "      uint16_t _v = (uint16_t)mem[_addr] | ((uint16_t)mem[_addr + 1] << 8);\n"
+            "      mem[cpu->sp & 0xFFFF] = (uint8_t)(_v >> 8);\n"
+            "      cpu->sp = (cpu->sp - 1) & 0xFFFF;\n"
+            "      mem[cpu->sp & 0xFFFF] = (uint8_t)_v;\n"
+            "      cpu->sp = (cpu->sp - 1) & 0xFFFF;\n"
+            "    }\n"
+        )
+    if op == "PER":
+        # Refsim pushes 0x0000. Emit the same -- real PER use is rare.
+        return (
+            "    mem[cpu->sp & 0xFFFF] = 0;\n"
+            "    cpu->sp = (cpu->sp - 1) & 0xFFFF;\n"
+            "    mem[cpu->sp & 0xFFFF] = 0;\n"
+            "    cpu->sp = (cpu->sp - 1) & 0xFFFF;\n"
+        )
+
+    # --- M1f: bit ops ---
+    if op == "BIT":
+        if insn.a_width == 16:
+            if insn.mode is AddrMode.IMM:
+                return (
+                    "    {\n"
+                    f"      uint16_t _v = 0x{insn.operand & 0xFFFF:04X};\n"
+                    "      cpu->p = (cpu->p & ~0x02) | ((cpu->a & _v) == 0 ? 0x02 : 0);\n"
+                    "    }\n"
+                )
+            return (
+                "    {\n"
+                f"      uint16_t _v = LOAD16(mem, {_ea(insn)});\n"
+                "      cpu->p = (cpu->p & ~0xC2)\n"
+                "             | ((cpu->a & _v) == 0 ? 0x02 : 0)\n"
+                "             | ((_v & 0x8000) ? 0x80 : 0)\n"
+                "             | ((_v & 0x4000) ? 0x40 : 0);\n"
+                "    }\n"
+            )
+        # 8-bit
+        if insn.mode is AddrMode.IMM:
+            return (
+                "    {\n"
+                f"      uint8_t _v = 0x{insn.operand & 0xFF:02X};\n"
+                "      cpu->p = (cpu->p & ~0x02) | (((uint8_t)cpu->a & _v) == 0 ? 0x02 : 0);\n"
+                "    }\n"
+            )
+        return (
+            "    {\n"
+            f"      uint8_t _v = mem[{_ea(insn)}];\n"
+            "      cpu->p = (cpu->p & ~0xC2)\n"
+            "             | (((uint8_t)cpu->a & _v) == 0 ? 0x02 : 0)\n"
+            "             | ((_v & 0x80) ? 0x80 : 0)\n"
+            "             | ((_v & 0x40) ? 0x40 : 0);\n"
+            "    }\n"
+        )
+    if op == "TRB":
+        if insn.a_width == 16:
+            return (
+                "    {\n"
+                f"      uint32_t _ea = {_ea(insn)};\n"
+                "      uint16_t _v = LOAD16(mem, _ea);\n"
+                "      cpu->p = (cpu->p & ~0x02) | ((cpu->a & _v) == 0 ? 0x02 : 0);\n"
+                "      STORE16(mem, _ea, _v & ~cpu->a);\n"
+                "    }\n"
+            )
+        return (
+            "    {\n"
+            f"      uint16_t _ea = {_ea(insn)};\n"
+            "      uint8_t _v = mem[_ea];\n"
+            "      cpu->p = (cpu->p & ~0x02) | (((uint8_t)cpu->a & _v) == 0 ? 0x02 : 0);\n"
+            "      mem[_ea] = (uint8_t)(_v & ~(uint8_t)cpu->a);\n"
+            "    }\n"
+        )
+    if op == "TSB":
+        if insn.a_width == 16:
+            return (
+                "    {\n"
+                f"      uint32_t _ea = {_ea(insn)};\n"
+                "      uint16_t _v = LOAD16(mem, _ea);\n"
+                "      cpu->p = (cpu->p & ~0x02) | ((cpu->a & _v) == 0 ? 0x02 : 0);\n"
+                "      STORE16(mem, _ea, _v | cpu->a);\n"
+                "    }\n"
+            )
+        return (
+            "    {\n"
+            f"      uint16_t _ea = {_ea(insn)};\n"
+            "      uint8_t _v = mem[_ea];\n"
+            "      cpu->p = (cpu->p & ~0x02) | (((uint8_t)cpu->a & _v) == 0 ? 0x02 : 0);\n"
+            "      mem[_ea] = (uint8_t)(_v | (uint8_t)cpu->a);\n"
+            "    }\n"
+        )
+
+    # --- M1f: branches ---
+    if op == "BVC":
+        return f"    if (!(cpu->p & 0x40)) goto L_{insn.operand};\n"
+    if op == "BVS":
+        return f"    if (cpu->p & 0x40) goto L_{insn.operand};\n"
+
+    # --- M1f: interrupts ---
+    if op == "RTI":
+        # Pulls 4 bytes (P, PCL, PCH, PB in native mode) and returns from the routine.
+        # The C call stack handles the actual return; we only restore P.
+        return (
+            "    cpu->sp = (cpu->sp + 1) & 0xFFFF;\n"
+            "    cpu->p  = mem[cpu->sp & 0xFFFF];\n"
+            "    cpu->sp = (cpu->sp + 3) & 0xFFFF;   /* discard PCL/PCH/PB */\n"
+            "    return;\n"
+        )
+
     raise TranspileError(f"unhandled opcode {op}")
 
 

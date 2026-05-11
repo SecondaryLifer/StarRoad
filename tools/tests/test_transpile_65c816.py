@@ -406,3 +406,110 @@ def test_emit_jsr_forward_declares_target_in_header(tmp_path):
     h_text = h_path.read_text()
     assert "void smrpg_OTHER1(cpu816_t *cpu, uint8_t *mem);" in h_text
     assert "void smrpg_OTHER2(cpu816_t *cpu, uint8_t *mem);" in h_text
+
+
+# --- M1f --------------------------------------------------------------
+def test_emit_txa_8bit(tmp_path):
+    c = _emit(tmp_path, """
+        ENTRY:
+            .A8
+            .X8
+            TXA
+            RTS
+    """)
+    assert "cpu->a = (cpu->a & 0xFF00) | (cpu->x & 0xFF);" in c
+
+
+def test_emit_txa_16bit_when_tagged():
+    ins = Instruction("TXA", AddrMode.IMPLIED, None, a_width=16)
+    c = _emit_insn(ins)
+    assert "cpu->a = cpu->x;" in c
+
+
+def test_emit_phb_plb(tmp_path):
+    c = _emit(tmp_path, """
+        ENTRY:
+            .A8
+            .X8
+            PHB
+            PLB
+            RTS
+    """)
+    assert "mem[cpu->sp & 0xFFFF] = cpu->db;" in c
+    assert "cpu->db = _v;" in c
+
+
+def test_emit_pea(tmp_path):
+    c = _emit(tmp_path, """
+        ENTRY:
+            .A8
+            .X8
+            PEA.w #$1234
+            RTS
+    """)
+    assert "0x12" in c   # high byte pushed
+    assert "0x34" in c   # low byte
+
+
+def test_emit_bit_imm_only_z(tmp_path):
+    c = _emit(tmp_path, """
+        ENTRY:
+            .A8
+            .X8
+            BIT.b #$80
+            RTS
+    """)
+    # BIT #imm only touches Z, leaves N and V alone.
+    assert "~0x02" in c   # clears only Z bit
+    assert "~0xC2" not in c   # does NOT clear N/V/Z mask
+
+
+def test_emit_bit_dp_sets_nvz(tmp_path):
+    c = _emit(tmp_path, """
+        ENTRY:
+            .A8
+            .X8
+            BIT.b $10
+            RTS
+    """)
+    # Non-immediate BIT clears N V Z mask = 0xC2.
+    assert "~0xC2" in c
+
+
+def test_emit_trb_and_tsb(tmp_path):
+    c = _emit(tmp_path, """
+        ENTRY:
+            .A8
+            .X8
+            TRB.b $10
+            TSB.b $20
+            RTS
+    """)
+    assert "_v & ~(uint8_t)cpu->a" in c
+    assert "_v | (uint8_t)cpu->a" in c
+
+
+def test_emit_bvc_bvs(tmp_path):
+    c = _emit(tmp_path, """
+        ENTRY:
+            .A8
+            .X8
+            BVC.b T1
+            BVS.b T2
+        T1:
+        T2:
+            RTS
+    """)
+    assert "if (!(cpu->p & 0x40)) goto L_T1" in c
+    assert "if (cpu->p & 0x40) goto L_T2" in c
+
+
+def test_emit_rti(tmp_path):
+    c = _emit(tmp_path, """
+        ENTRY:
+            .A8
+            .X8
+            RTI
+    """)
+    assert "cpu->p  = mem[cpu->sp & 0xFFFF];" in c
+    assert "return;" in c
