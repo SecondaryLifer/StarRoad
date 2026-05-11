@@ -1,6 +1,7 @@
 """Tests for tools/refsim/decoder.py."""
 from __future__ import annotations
 
+import textwrap
 from pathlib import Path
 
 import pytest
@@ -10,6 +11,7 @@ from tools.refsim.decoder import (
     DecodeError,
     Instruction,
     decode_routine,
+    decode_routine_with_labels,
 )
 
 
@@ -102,11 +104,6 @@ def test_decode_lda_abs_y(tmp_path: Path) -> None:
 def _decode_text(text: str):
     from tools.refsim.decoder import _decode_lines
     return _decode_lines(text.splitlines(), start_label="ENTRY")
-
-
-import textwrap
-
-from tools.refsim.decoder import decode_routine_with_labels
 
 
 def _write(tmp_path: Path, body: str) -> Path:

@@ -133,10 +133,14 @@ def _decode_with_labels(
                 # Mid-routine directive: ignored. Only routine-head ones count.
                 continue
             tag = d.group(1)
-            if tag == "A8":   entry["a"] = 8
-            elif tag == "A16": entry["a"] = 16
-            elif tag == "X8":  entry["x"] = 8
-            elif tag == "X16": entry["x"] = 16
+            if tag == "A8":
+                entry["a"] = 8
+            elif tag == "A16":
+                entry["a"] = 16
+            elif tag == "X8":
+                entry["x"] = 8
+            elif tag == "X16":
+                entry["x"] = 16
             continue
         insn = _parse_insn(line)
         if insn is None:
