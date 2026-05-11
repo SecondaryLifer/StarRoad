@@ -391,17 +391,19 @@ static void splash_draw(C3D_RenderTarget *top) {
     C2D_TargetClear(top, bg);
     C2D_SceneBegin(top);
 
-    C2D_DrawText(&s_splash_title,  C2D_WithColor,  60.0f, 12.0f, 0.5f, 0.8f, 0.8f, white);
-    C2D_DrawText(&s_splash_sub,    C2D_WithColor,  20.0f, 40.0f, 0.5f, 0.45f, 0.45f, white);
-    C2D_DrawText(&s_splash_hint,   C2D_WithColor,  20.0f, 70.0f, 0.5f, 0.45f, 0.45f, dim);
-    C2D_DrawText(&s_splash_status, C2D_WithColor, 220.0f, 12.0f, 0.5f, 0.45f, 0.45f, accent);
+    C2D_DrawText(&s_splash_title,  C2D_WithColor,  60.0f,  6.0f, 0.5f, 0.7f, 0.7f, white);
+    C2D_DrawText(&s_splash_sub,    C2D_WithColor,  10.0f, 32.0f, 0.5f, 0.40f, 0.40f, white);
+    C2D_DrawText(&s_splash_hint,   C2D_WithColor,  10.0f, 56.0f, 0.5f, 0.40f, 0.40f, dim);
+    /* Status gets a full-width row of its own; smaller scale + left-aligned
+     * so all the counters fit within 400 px. */
+    C2D_DrawText(&s_splash_status, C2D_WithColor,  10.0f, 80.0f, 0.5f, 0.40f, 0.40f, accent);
 
-    float y = 92.0f;
+    float y = 110.0f;
     for (int j = 0; j < 6; j++) {
         if (s_io_bufs[j][0]) {
             C2D_DrawText(&s_splash_io[j], C2D_WithColor,
-                30.0f, y, 0.5f, 0.5f, 0.5f, white);
-            y += 22.0f;
+                20.0f, y, 0.5f, 0.45f, 0.45f, white);
+            y += 20.0f;
         }
     }
 }
