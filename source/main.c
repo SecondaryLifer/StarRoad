@@ -69,9 +69,9 @@ static inline void fuse_tick(void) {
 static uint32_t s_fn_entries = 0;
 /* Confirmed-working fuse limit. With branches also ticking the fuse, the
  * limit covers both function calls AND intra-function loop iterations.
- * 2M is enough for the boot to do real init work but bounded against
- * runaway loops. */
-#define BOOT_FUSE_FN_LIMIT 2000000
+ * Bumped 2M -> 20M so the boot can push past its first big spin loop
+ * (~2M branches, 65k iterations on $2100) and reach the next phase. */
+#define BOOT_FUSE_FN_LIMIT 20000000
 
 void smrpg_fuse_tick(void) {
     s_fn_entries++;
