@@ -14,6 +14,7 @@
 #include <citro3d.h>
 #include <stdio.h>
 #include <string.h>
+#include <setjmp.h>
 
 #include "bottomscreen/party_panel.h"
 #include "smrpg_generated.h"      /* from source/game/generated/ */
@@ -37,6 +38,24 @@ static int          s_boot_runs = 0;
  */
 static uint32_t s_io_write_counts[0x400];
 
+/* Boot fuse: longjmp out of the transpiled call chain after N IO ops, so we
+ * get visible counters even if the boot is stuck in a wait-for-handler loop.
+ * Without this, splash never updates and we have no debug visibility. */
+static jmp_buf s_boot_abort_jmp;
+static int     s_boot_armed = 0;
+static uint32_t s_io_total = 0;
+static int     s_last_abort_was_fuse = 0;
+#define BOOT_FUSE_IO_LIMIT 2000000
+
+static inline void fuse_tick(void) {
+    s_io_total++;
+    if (s_io_total > BOOT_FUSE_IO_LIMIT && s_boot_armed) {
+        s_boot_armed = 0;
+        s_last_abort_was_fuse = 1;
+        longjmp(s_boot_abort_jmp, 1);
+    }
+}
+
 static void io_log_write(smrpg_bus_t *bus, uint32_t addr, uint8_t v) {
     int slot = smrpg_bus_io_slot(addr);
     if (slot >= 0 && slot < 0x400) {
@@ -44,6 +63,7 @@ static void io_log_write(smrpg_bus_t *bus, uint32_t addr, uint8_t v) {
     }
     /* Still write to backing RAM so reads return what was written. */
     bus->ram[addr & (SMRPG_BUS_SIZE - 1)] = v;
+    fuse_tick();
 }
 
 /* M2a: NMI/vblank stubs.
@@ -55,10 +75,12 @@ static void io_log_write(smrpg_bus_t *bus, uint32_t addr, uint8_t v) {
  */
 static uint8_t io_rdnmi_read(smrpg_bus_t *bus, uint32_t addr) {
     (void)bus; (void)addr;
+    fuse_tick();
     return 0x80;
 }
 static uint8_t io_hvbjoy_read(smrpg_bus_t *bus, uint32_t addr) {
     (void)bus; (void)addr;
+    fuse_tick();
     return 0x80;
 }
 
@@ -308,8 +330,10 @@ static void refresh_io_lines(void) {
         "Top IO writes (cumulative across runs):");
     C2D_TextOptimize(&s_splash_hint);
     snprintf(s_status_buf, sizeof s_status_buf,
-        "Boots:%d V:%lu C:%lu DMA:%lu/%lu",
+        "Boots:%d %s IO:%lu V:%lu C:%lu DMA:%lu/%lu",
         s_boot_runs,
+        s_last_abort_was_fuse ? "FUSE" : "OK",
+        (unsigned long)s_io_total,
         (unsigned long)s_vram_writes,
         (unsigned long)s_cgram_writes,
         (unsigned long)s_dma_transfers,
@@ -384,8 +408,14 @@ int main(int argc, char **argv) {
         u32 kDown = hidKeysDown();
         if (kDown & KEY_START) break;
         if (kDown & KEY_A) {
-            cpu816_reset(&cpu);
-            smrpg_first_generated_function(&cpu);
+            s_io_total = 0;
+            s_last_abort_was_fuse = 0;
+            s_boot_armed = 1;
+            if (setjmp(s_boot_abort_jmp) == 0) {
+                cpu816_reset(&cpu);
+                smrpg_first_generated_function(&cpu);
+            }
+            s_boot_armed = 0;
             s_boot_runs++;
             refresh_io_lines();
         }
