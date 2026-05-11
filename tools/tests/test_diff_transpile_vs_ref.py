@@ -183,7 +183,43 @@ def _run_transpiled(asm_path: Path, entry: str, tmp_path: Path,
                 AND.b #$0F
                 RTS
         """).lstrip(),
-        {0x2301: 0xA7},   # low nibble = 7 expected in A
+        {0x2301: 0xA7},
+    ),
+    # M1c: DP,X round-trip; X=3 picks the byte at [0x13] and writes it to [0x23].
+    (
+        textwrap.dedent("""
+            ENTRY:
+                LDX.b #$03
+                LDA.b $10,x
+                STA.b $20,x
+                RTS
+        """).lstrip(),
+        {0x13: 0xC3},
+    ),
+    # M1c: ABS,X table-style read; X=4 -> read [0x2004] then store to dp.
+    (
+        textwrap.dedent("""
+            ENTRY:
+                LDX.b #$04
+                LDA.w $2000,x
+                STA.b $30
+                RTS
+        """).lstrip(),
+        {0x2004: 0xD4},
+    ),
+    # Real M1c routine: CODE_C016BF -- read-modify-write that sets bit 0x10
+    # in an indexed game-state byte. LDX preload first so the indexed
+    # operand resolves to a known address.
+    (
+        textwrap.dedent("""
+            ENTRY:
+                LDX.b #$02
+                LDA.b $07,x
+                ORA.b #$10
+                STA.b $07,x
+                RTS
+        """).lstrip(),
+        {0x09: 0x21},   # pre-state at $07 + X(=2) = $09; expect 0x31 after
     ),
 ])
 def test_diff_transpiled_matches_reference(tmp_path: Path,
