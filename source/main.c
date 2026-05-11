@@ -98,17 +98,46 @@ static inline void fuse_tick(void) {
  * IO). Limit is generous: the boot reasonably entries ~50k functions before
  * settling into the main loop. */
 static uint32_t s_fn_entries = 0;
-/* 200M was too slow on Azahar (>1 min). 50M is roughly 5-15 sec wall-clock
- * — enough to see if init progresses past previous cutoffs but bounded so
- * the user isn't waiting forever on every press.
- * M1r bump: 50M tripped before the boot reached any indirect-jump dispatch
- * site (M1q-trace showed Disp:0). Raise to 500M so we can characterize the
- * true hot loop; if 500M still doesn't terminate the boot, the splash's
- * Fn counter tells us how busy we are when we trip. */
-#define BOOT_FUSE_FN_LIMIT 500000000u
+/* 50M tripped before any dispatch fired on M1r (Disp:0). 500M proved
+ * we're function-call-heavy (500M Fn for only 197K IO writes) but takes
+ * many minutes on Azahar. M1s fixed the dispatch root cause; with M1t's
+ * per-function hit counter we don't need brute fuse headroom, so drop
+ * back to 100M — fast iteration, still enough to characterize the new
+ * hang downstream of the decompressor. */
+#define BOOT_FUSE_FN_LIMIT 100000000u
 
 void smrpg_fuse_tick(void) {
     s_fn_entries++;
+    if (s_fn_entries > BOOT_FUSE_FN_LIMIT && s_boot_armed) {
+        s_boot_armed = 0;
+        s_last_abort_was_fuse = 1;
+        longjmp(s_boot_abort_jmp, 1);
+    }
+}
+
+/* M1t per-function call counter. Each transpiled function passes its
+ * unique ID; the transpiler also emits `smrpg_fn_names[]` so we can
+ * look up the routine name to display on the splash. 6K functions max,
+ * uint32 counter = 24 KB, neglibile. Tracks the single hottest fn and
+ * the last fn entered (= leaf when fuse trips). */
+#define SMRPG_MAX_FN_IDS 20000
+static uint32_t s_fn_call_counts[SMRPG_MAX_FN_IDS];
+static int      s_last_fn_id   = -1;
+static int      s_hottest_fn_id = -1;
+static uint32_t s_hottest_fn_count = 0;
+extern const char *const smrpg_fn_names[];    /* defined in generated.c */
+extern const int         smrpg_fn_names_count;
+
+void smrpg_fuse_tick_id(int id) {
+    s_fn_entries++;
+    s_last_fn_id = id;
+    if ((unsigned)id < SMRPG_MAX_FN_IDS) {
+        uint32_t c = ++s_fn_call_counts[id];
+        if (c > s_hottest_fn_count) {
+            s_hottest_fn_count = c;
+            s_hottest_fn_id    = id;
+        }
+    }
     if (s_fn_entries > BOOT_FUSE_FN_LIMIT && s_boot_armed) {
         s_boot_armed = 0;
         s_last_abort_was_fuse = 1;
@@ -478,7 +507,7 @@ static void install_io_handlers(smrpg_bus_t *bus) {
 
 static void splash_init(void) {
     s_splash_buf = C2D_TextBufNew(2048);
-    C2D_TextParse(&s_splash_title, s_splash_buf, "SMRPG 3DS port -- M1s");
+    C2D_TextParse(&s_splash_title, s_splash_buf, "SMRPG 3DS port -- M1t");
     C2D_TextOptimize(&s_splash_title);
     C2D_TextParse(&s_splash_sub, s_splash_buf,
         "Boot path transpiled. Press A to run, START to exit.");
@@ -520,7 +549,7 @@ static void refresh_io_lines(void) {
         }
     }
     C2D_TextBufClear(s_splash_buf);
-    C2D_TextParse(&s_splash_title, s_splash_buf, "SMRPG 3DS port -- M1s");
+    C2D_TextParse(&s_splash_title, s_splash_buf, "SMRPG 3DS port -- M1t");
     C2D_TextOptimize(&s_splash_title);
     C2D_TextParse(&s_splash_sub, s_splash_buf,
         "Boot path transpiled. Press A to re-run, START to exit.");
@@ -647,17 +676,24 @@ static void refresh_live_status(void) {
     uint32_t ptr_20 = (uint32_t)bus->ram[0x20]
                     | ((uint32_t)bus->ram[0x21] << 8)
                     | ((uint32_t)bus->ram[0x22] << 16);
+    const char *hot_name = "?";
+    if (s_hottest_fn_id >= 0 && s_hottest_fn_id < smrpg_fn_names_count) {
+        hot_name = smrpg_fn_names[s_hottest_fn_id];
+    }
+    const char *last_name = "?";
+    if (s_last_fn_id >= 0 && s_last_fn_id < smrpg_fn_names_count) {
+        last_name = smrpg_fn_names[s_last_fn_id];
+    }
     snprintf(s_status_buf, sizeof s_status_buf,
-        "B:%d %s ptr=$%06lX Fn:%lu IO:%lu Disp:%lu top=$%06lX#%d x%lu",
+        "B:%d %s Fn:%lu hot=%s x%lu last=%s Disp:%lu",
         s_boot_runs,
         s_last_abort_was_fuse ? "FUSE" : (s_boot_runs ? "OK" : "-"),
-        (unsigned long)ptr_20,
         (unsigned long)s_fn_entries,
-        (unsigned long)s_io_total,
-        (unsigned long)s_dispatch_total,
-        (unsigned long)s_dispatch_top_table,
-        s_dispatch_top_entry,
-        (unsigned long)s_dispatch_top_count);
+        hot_name,
+        (unsigned long)s_hottest_fn_count,
+        last_name,
+        (unsigned long)s_dispatch_total);
+    (void)ptr_20;
     (void)t_idx;
     (void)t_cnt;
 }
@@ -740,6 +776,12 @@ int main(int argc, char **argv) {
             s_dispatch_cur_table = 0;
             s_dispatch_cur_entry = -1;
             s_dispatch_cur_count = 0;
+            /* M1t: reset per-function hit counters. memset is ~80 KB but
+             * runs in microseconds — cheap compared to the boot itself. */
+            memset(s_fn_call_counts, 0, sizeof s_fn_call_counts);
+            s_last_fn_id = -1;
+            s_hottest_fn_id = -1;
+            s_hottest_fn_count = 0;
             s_boot_armed = 1;
             if (setjmp(s_boot_abort_jmp) == 0) {
                 cpu816_reset(&cpu);
