@@ -100,8 +100,12 @@ static inline void fuse_tick(void) {
 static uint32_t s_fn_entries = 0;
 /* 200M was too slow on Azahar (>1 min). 50M is roughly 5-15 sec wall-clock
  * — enough to see if init progresses past previous cutoffs but bounded so
- * the user isn't waiting forever on every press. */
-#define BOOT_FUSE_FN_LIMIT 50000000
+ * the user isn't waiting forever on every press.
+ * M1r bump: 50M tripped before the boot reached any indirect-jump dispatch
+ * site (M1q-trace showed Disp:0). Raise to 500M so we can characterize the
+ * true hot loop; if 500M still doesn't terminate the boot, the splash's
+ * Fn counter tells us how busy we are when we trip. */
+#define BOOT_FUSE_FN_LIMIT 500000000u
 
 void smrpg_fuse_tick(void) {
     s_fn_entries++;
@@ -474,7 +478,7 @@ static void install_io_handlers(smrpg_bus_t *bus) {
 
 static void splash_init(void) {
     s_splash_buf = C2D_TextBufNew(2048);
-    C2D_TextParse(&s_splash_title, s_splash_buf, "SMRPG 3DS port -- M1r");
+    C2D_TextParse(&s_splash_title, s_splash_buf, "SMRPG 3DS port -- M1s");
     C2D_TextOptimize(&s_splash_title);
     C2D_TextParse(&s_splash_sub, s_splash_buf,
         "Boot path transpiled. Press A to run, START to exit.");
@@ -516,7 +520,7 @@ static void refresh_io_lines(void) {
         }
     }
     C2D_TextBufClear(s_splash_buf);
-    C2D_TextParse(&s_splash_title, s_splash_buf, "SMRPG 3DS port -- M1r");
+    C2D_TextParse(&s_splash_title, s_splash_buf, "SMRPG 3DS port -- M1s");
     C2D_TextOptimize(&s_splash_title);
     C2D_TextParse(&s_splash_sub, s_splash_buf,
         "Boot path transpiled. Press A to re-run, START to exit.");
@@ -644,10 +648,12 @@ static void refresh_live_status(void) {
                     | ((uint32_t)bus->ram[0x21] << 8)
                     | ((uint32_t)bus->ram[0x22] << 16);
     snprintf(s_status_buf, sizeof s_status_buf,
-        "B:%d %s ptr=$%06lX Disp:%lu top=$%06lX#%d x%lu",
+        "B:%d %s ptr=$%06lX Fn:%lu IO:%lu Disp:%lu top=$%06lX#%d x%lu",
         s_boot_runs,
         s_last_abort_was_fuse ? "FUSE" : (s_boot_runs ? "OK" : "-"),
         (unsigned long)ptr_20,
+        (unsigned long)s_fn_entries,
+        (unsigned long)s_io_total,
         (unsigned long)s_dispatch_total,
         (unsigned long)s_dispatch_top_table,
         s_dispatch_top_entry,

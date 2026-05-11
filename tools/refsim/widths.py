@@ -36,16 +36,16 @@ def analyze(insns: list[Instruction],
     paths arrive with different widths.
     """
     a0, x0 = entry.get("a"), entry.get("x")
-    if a0 is None and x0 is None:
-        # M1h: no directive at all -- assume 8-bit (matches emulation-mode
-        # default at boot). Real boot routines in the disassembly almost
-        # never carry directives, so this fallback unblocks them.
-        a0, x0 = 8, 8
-    elif a0 is None or x0 is None:
-        raise UnprovableWidthsError(
-            f"partial entry width directive (got a={a0}, x={x0}); "
-            f"specify both .A?/.X? or neither"
-        )
+    # M1h: no directive at all -- assume 8-bit (matches emulation-mode
+    # default at boot). Real boot routines in the disassembly almost
+    # never carry directives, so this fallback unblocks them.
+    # M1s: now decoder may infer ONE side from `.w`/`.b` immediate hints;
+    # default the other side to 8 so routines with mixed evidence still
+    # analyze (used to be a hard error).
+    if a0 is None:
+        a0 = 8
+    if x0 is None:
+        x0 = 8
 
     # Reverse-index labels by instruction index for join detection.
     idx_to_label = {idx: name for name, idx in labels.items()}

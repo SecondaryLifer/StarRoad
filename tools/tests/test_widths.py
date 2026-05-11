@@ -108,15 +108,46 @@ def test_widths_no_directive_defaults_to_8bit(tmp_path):
     assert insns[0].x_width == 8
 
 
-def test_widths_partial_directive_raises(tmp_path):
+def test_widths_m1s_infers_x16_from_ldy_w_immediate(tmp_path):
+    """M1s: a `LDY.w #imm` at the routine head with no directive infers
+    X-flag=0 (16-bit Y), because asar would refuse to assemble the .w
+    suffix on the immediate otherwise."""
+    insns, labels, entry = _decode(tmp_path, """
+        ENTRY:
+            LDY.w #$0001
+            INY
+            RTS
+    """)
+    analyze(insns, labels, entry)
+    assert insns[0].x_width == 16
+    assert insns[1].x_width == 16
+
+
+def test_widths_m1s_infers_a16_from_lda_w_immediate(tmp_path):
+    insns, labels, entry = _decode(tmp_path, """
+        ENTRY:
+            LDA.w #$1234
+            RTS
+    """)
+    analyze(insns, labels, entry)
+    assert insns[0].a_width == 16
+
+
+def test_widths_partial_directive_defaults_missing_side(tmp_path):
+    """M1s: a partial directive used to be a hard error. Now the decoder
+    may infer the missing side from `.w`/`.b` immediate suffixes, and
+    the analyzer defaults whatever's still missing to 8-bit. The boot's
+    real disassembly almost never carries both directives, so this is the
+    pragmatic path."""
     insns, labels, entry = _decode(tmp_path, """
         ENTRY:
             .A8
             LDA.b #$05
             RTS
     """)
-    with pytest.raises(UnprovableWidthsError, match="partial"):
-        analyze(insns, labels, entry)
+    analyze(insns, labels, entry)
+    assert insns[0].a_width == 8
+    assert insns[0].x_width == 8
 
 
 def test_widths_rep_30_flips_both(tmp_path):

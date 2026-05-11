@@ -356,9 +356,24 @@ def _decode_lines(lines: Iterable[str], start_label: str) -> Iterator[Instructio
     yield from insns
 
 
+_IMM_SIZE_HINT_RE = re.compile(
+    r"^\s+(LDA|LDX|LDY|CMP|CPX|CPY|AND|ORA|EOR|ADC|SBC|BIT)\.([bwl])\s+\#"
+)
+
+
 def _decode_with_labels(
     lines: Iterable[str], start_label: str
 ) -> tuple[list[Instruction], dict[str, int], dict[str, int | None]]:
+    # M1s: infer entry widths from `.b`/`.w` immediate-operand suffixes
+    # when the routine head has no explicit `.A8/.A16/.X8/.X16` directive.
+    # asar refuses to assemble `LDA.w #$1234` unless M=0 at that point and
+    # `LDY.w #$0001` unless X=0, so these suffixes carry reliable width
+    # information that would otherwise be lost. Apply only to the early
+    # part of the routine before any REP/SEP changes width, so we don't
+    # mistake a post-mode-switch hint for the entry state.
+    seen_width_change = False
+    inferred_a: int | None = None
+    inferred_x: int | None = None
     in_routine = False
     saw_any = False
     seen_first_insn = False
@@ -402,15 +417,37 @@ def _decode_with_labels(
             elif tag == "X16":
                 entry["x"] = 16
             continue
+        # M1s width-hint inference: capture .b/.w on immediate operands
+        # before any REP/SEP changes mode. Track A and X hints separately
+        # since the relevant width differs per opcode.
+        if not seen_width_change:
+            hint = _IMM_SIZE_HINT_RE.match(line)
+            if hint:
+                op, sz = hint.group(1), hint.group(2)
+                op_uses_x = op in ("LDX", "LDY", "CPX", "CPY")
+                target = "x" if op_uses_x else "a"
+                w = 8 if sz == "b" else 16
+                if target == "a" and inferred_a is None:
+                    inferred_a = w
+                elif target == "x" and inferred_x is None:
+                    inferred_x = w
         insn = _parse_insn(line)
         if insn is None:
             raise DecodeError(f"could not parse: {line!r}")
+        if insn.opcode in ("REP", "SEP"):
+            seen_width_change = True
         insns.append(insn)
         seen_first_insn = True
         if insn.opcode in _ROUTINE_TERMINATORS:
             break
     if not saw_any:
         raise DecodeError(f"label {start_label!r} not found")
+    # M1s: apply inferred entry widths only where an explicit directive
+    # didn't set them. Explicit directives always win.
+    if entry["a"] is None and inferred_a is not None:
+        entry["a"] = inferred_a
+    if entry["x"] is None and inferred_x is not None:
+        entry["x"] = inferred_x
     return insns, labels, entry
 
 

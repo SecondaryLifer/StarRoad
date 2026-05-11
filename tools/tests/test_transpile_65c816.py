@@ -359,8 +359,11 @@ def test_emit_routine_without_directives_defaults_to_8bit(tmp_path):
     assert "M1d skip" not in c_text
 
 
-def test_emit_partial_directive_still_skipped(tmp_path, capsys):
-    """M1h: only one of .A?/.X? present => still raises => skip-stub emitted."""
+def test_emit_partial_directive_now_defaults_missing_side(tmp_path):
+    """M1s: a partial .A? / .X? directive at the routine head used to
+    raise. Now the decoder infers missing widths from `.b`/`.w` immediate
+    suffixes and the analyzer defaults the remaining side to 8-bit, so
+    we emit real code instead of a skip-stub."""
     src = tmp_path / "t.asm"
     src.write_text(textwrap.dedent("""
         ENTRY:
@@ -372,9 +375,8 @@ def test_emit_partial_directive_still_skipped(tmp_path, capsys):
     out.mkdir()
     c_path, _h_path = emit_routine(src, "ENTRY", out)
     c_text = c_path.read_text()
-    assert "M1d skip" in c_text
-    captured = capsys.readouterr()
-    assert "partial" in (captured.err + captured.out)
+    assert "M1d skip" not in c_text
+    assert "0x05" in c_text
 
 
 def test_emit_jsr_emits_function_call(tmp_path):
