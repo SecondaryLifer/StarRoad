@@ -1,0 +1,3 @@
+[submodule "third_party/disassembly"]
+	path = third_party/disassembly
+	url = https://github.com/Yoshifanatic1/Super-Mario-RPG-Disassembly.git
