@@ -29,11 +29,13 @@ class AddrMode(enum.Enum):
     LABEL   = "label"       # branch / jump target name
 
 
-@dataclass(frozen=True)
+@dataclass
 class Instruction:
     opcode: str
     mode: AddrMode
     operand: object  # int for IMM/DP/ABS, str for LABEL, None for IMPLIED
+    a_width: int | None = None  # 8 or 16; None = width-insensitive or untagged
+    x_width: int | None = None  # 8 or 16; None = width-insensitive or untagged
 
 
 # Opcodes the decoder accepts. Any other mnemonic raises DecodeError.
