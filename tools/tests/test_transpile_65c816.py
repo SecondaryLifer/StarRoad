@@ -138,3 +138,50 @@ def test_emit_routine_branch_uses_goto(tmp_path: Path) -> None:
     # Branch becomes "if (cpu->p & FLAG_Z) goto L_SKIP;" and SKIP gets a label.
     assert "goto L_SKIP" in c_text
     assert "L_SKIP:" in c_text
+
+
+def test_emit_routine_with_pha_pla(tmp_path: Path) -> None:
+    from tools.transpile_65c816 import emit_routine
+    src = tmp_path / "r.asm"
+    src.write_text(
+        "ENTRY:\n"
+        "    LDA.b #$AB\n"
+        "    PHA\n"
+        "    LDA.b #$00\n"
+        "    PLA\n"
+        "    RTS\n"
+    )
+    c_path, _ = emit_routine(src, "ENTRY", tmp_path / "out")
+    c_text = c_path.read_text()
+    assert "mem[cpu->sp" in c_text                   # push writes via sp
+    assert "cpu->sp = (cpu->sp - 1)" in c_text       # decrement after PHA
+    assert "cpu->sp = (cpu->sp + 1)" in c_text       # increment before PLA
+
+
+def test_emit_routine_with_adc(tmp_path: Path) -> None:
+    from tools.transpile_65c816 import emit_routine
+    src = tmp_path / "r.asm"
+    src.write_text(
+        "ENTRY:\n"
+        "    LDA.b #$05\n"
+        "    ADC.b #$03\n"
+        "    RTS\n"
+    )
+    c_path, _ = emit_routine(src, "ENTRY", tmp_path / "out")
+    c_text = c_path.read_text()
+    assert "cpu->p & 0x01" in c_text   # carry-in read
+    assert "0x40" in c_text             # V flag bit referenced somewhere
+
+
+def test_emit_routine_with_and(tmp_path: Path) -> None:
+    from tools.transpile_65c816 import emit_routine
+    src = tmp_path / "r.asm"
+    src.write_text(
+        "ENTRY:\n"
+        "    LDA.b #$FF\n"
+        "    AND.b #$0F\n"
+        "    RTS\n"
+    )
+    c_path, _ = emit_routine(src, "ENTRY", tmp_path / "out")
+    c_text = c_path.read_text()
+    assert "& 0x0F" in c_text

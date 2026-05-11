@@ -189,6 +189,63 @@ def _emit_insn(insn: Instruction) -> str:
         return f"    if (!(cpu->p & 0x02)) goto L_{insn.operand};\n"
     if op == "RTS":
         return f"    return;\n"
+
+    # --- M1b: stack ---
+    if op == "PHA":
+        return (
+            "    mem[cpu->sp & 0xFFFF] = (uint8_t)cpu->a;\n"
+            "    cpu->sp = (cpu->sp - 1) & 0xFFFF;\n"
+        )
+    if op == "PLA":
+        return (
+            "    cpu->sp = (cpu->sp + 1) & 0xFFFF;\n"
+            "    { uint8_t _v = mem[cpu->sp & 0xFFFF];\n"
+            "      cpu->a = (cpu->a & 0xFF00) | _v;\n"
+            "      cpu->p = (cpu->p & ~0x82) | (_v == 0 ? 0x02 : 0) | (_v & 0x80); }\n"
+        )
+    if op == "PHP":
+        return (
+            "    mem[cpu->sp & 0xFFFF] = cpu->p;\n"
+            "    cpu->sp = (cpu->sp - 1) & 0xFFFF;\n"
+        )
+    if op == "PLP":
+        return (
+            "    cpu->sp = (cpu->sp + 1) & 0xFFFF;\n"
+            "    cpu->p = mem[cpu->sp & 0xFFFF];\n"
+        )
+
+    # --- M1b: arithmetic ---
+    if op in ("ADC", "SBC"):
+        v_expr = (f"0x{insn.operand:02X}" if insn.mode is AddrMode.IMM
+                  else f"mem[{_ea(insn)}]")
+        if op == "SBC":
+            v_expr = f"((uint8_t)({v_expr}) ^ 0xFF)"
+        return (
+            "    {\n"
+            "      uint8_t _a = (uint8_t)cpu->a;\n"
+            f"      uint8_t _op = (uint8_t)({v_expr});\n"
+            "      uint8_t _ci = (cpu->p & 0x01) ? 1 : 0;\n"
+            "      uint16_t _r = (uint16_t)_a + (uint16_t)_op + _ci;\n"
+            "      uint8_t _r8 = (uint8_t)_r;\n"
+            "      cpu->p = (cpu->p & ~0xC3)\n"  # clear N V Z C
+            "             | (_r > 0xFF ? 0x01 : 0)\n"
+            "             | (((_a ^ _r8) & (_op ^ _r8) & 0x80) ? 0x40 : 0)\n"
+            "             | (_r8 == 0 ? 0x02 : 0)\n"
+            "             | (_r8 & 0x80);\n"
+            "      cpu->a = (cpu->a & 0xFF00) | _r8;\n"
+            "    }\n"
+        )
+
+    # --- M1b: logic ---
+    if op in ("AND", "ORA", "EOR"):
+        v_expr = (f"0x{insn.operand:02X}" if insn.mode is AddrMode.IMM
+                  else f"mem[{_ea(insn)}]")
+        c_op = {"AND": "&", "ORA": "|", "EOR": "^"}[op]
+        return (
+            f"    cpu->a = (cpu->a & 0xFF00) | (((uint8_t)cpu->a) {c_op} ((uint8_t)({v_expr})));\n"
+            + _set_zn8("cpu->a")
+        )
+
     raise TranspileError(f"unhandled opcode {op}")
 
 
