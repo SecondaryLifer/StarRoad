@@ -33,14 +33,19 @@ class Instruction:
     operand: object  # int for IMM/DP/ABS, str for LABEL, None for IMPLIED
 
 
-# Opcodes M1a supports. Any other mnemonic raises DecodeError.
+# Opcodes the decoder accepts. Any other mnemonic raises DecodeError.
 _SUPPORTED = {
     "LDA", "STA", "LDX", "STX",
     "INC", "DEC",
     "BNE", "BEQ", "BRA", "JMP", "RTS",
+    # M1b: stack
+    "PHA", "PLA", "PHP", "PLP",
+    # M1b: arithmetic + logic
+    "ADC", "SBC", "AND", "ORA", "EOR",
 }
 
 _BRANCHES = {"BNE", "BEQ", "BRA", "JMP"}
+_IMPLIED_OPS = {"RTS", "INC", "DEC", "PHA", "PLA", "PHP", "PLP"}
 
 _LABEL_RE = re.compile(r"^([A-Za-z_][A-Za-z0-9_]*)\s*:")
 # Lines like "    LDA.b #$05" or "    STA.w $3000" or "    BEQ.b SKIP" or "    RTS".
@@ -140,6 +145,6 @@ def _parse_insn(line: str) -> Instruction | None:
         # No suffix: infer by hex digits.
         v = int(mem_hex, 16)
         return Instruction(opcode, AddrMode.DP if v < 0x100 else AddrMode.ABS, v)
-    if opcode == "RTS" or opcode in {"INC", "DEC"}:
+    if opcode in _IMPLIED_OPS:
         return Instruction(opcode, AddrMode.IMPLIED, None)
     return None

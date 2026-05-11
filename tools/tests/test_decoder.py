@@ -56,6 +56,27 @@ def test_decode_unknown_label_errors(tmp_path: Path) -> None:
         decode_routine(src, "ENTRY")
 
 
+def test_decode_pha_implied(tmp_path: Path) -> None:
+    src = tmp_path / "t.asm"
+    src.write_text("ENTRY:\n    PHA\n    RTS\n")
+    insns = decode_routine(src, "ENTRY")
+    assert insns[0] == Instruction("PHA", AddrMode.IMPLIED, None)
+
+
+def test_decode_adc_immediate(tmp_path: Path) -> None:
+    src = tmp_path / "t.asm"
+    src.write_text("ENTRY:\n    ADC.b #$10\n    RTS\n")
+    insns = decode_routine(src, "ENTRY")
+    assert insns[0] == Instruction("ADC", AddrMode.IMM, 0x10)
+
+
+def test_decode_and_absolute(tmp_path: Path) -> None:
+    src = tmp_path / "t.asm"
+    src.write_text("ENTRY:\n    AND.w $1234\n    RTS\n")
+    insns = decode_routine(src, "ENTRY")
+    assert insns[0] == Instruction("AND", AddrMode.ABS, 0x1234)
+
+
 # --- helper used by tests that don't need a temp file ---
 def _decode_text(text: str):
     from tools.refsim.decoder import _decode_lines
