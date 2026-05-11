@@ -535,6 +535,27 @@ int main(int argc, char **argv) {
             s_boot_runs++;
             refresh_io_lines();
         }
+        if (kDown & KEY_SELECT) {
+            /* Inject a test palette + test VRAM pattern so we can verify
+             * the renderer pipeline works even though the boot is stuck
+             * before any real upload. */
+            for (int i = 0; i < 256; i++) {
+                /* Smooth rainbow ramp across 256 entries. */
+                uint16_t r = (i & 0x1F);
+                uint16_t g = ((i >> 1) & 0x1F);
+                uint16_t b = ((i >> 2) & 0x1F);
+                uint16_t bgr = r | (g << 5) | (b << 10);
+                s_cgram[i * 2]     = (uint8_t)bgr;
+                s_cgram[i * 2 + 1] = (uint8_t)(bgr >> 8);
+            }
+            /* Test VRAM pattern: gradient across address range. */
+            for (int i = 0; i < 0x10000; i++) {
+                s_vram[i] = (uint8_t)(i >> 8);
+            }
+            s_cgram_writes = 256;
+            s_vram_writes = 0x10000;
+            refresh_io_lines();
+        }
 
         s_frame++;
         /* Update live status text every 8 frames (cheap enough). */
