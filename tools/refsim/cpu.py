@@ -85,38 +85,22 @@ def _pull8(cpu: "CpuState", mem: Memory) -> int:
 
 
 def _effective_addr(insn: Instruction, cpu: "CpuState") -> int:
+    xw = _x_width(insn, cpu)
+    x_mask = (1 << xw) - 1
+    x_off = cpu.x & x_mask
+    y_off = cpu.y & x_mask
     if insn.mode is AddrMode.DP:
         return (cpu.dp + insn.operand) & 0xFFFF
     if insn.mode is AddrMode.ABS:
         return ((cpu.db << 16) | insn.operand) & 0xFFFFFF
     if insn.mode is AddrMode.DP_X:
-        return (cpu.dp + insn.operand + cpu.x) & 0xFFFF
+        return (cpu.dp + insn.operand + x_off) & 0xFFFF
     if insn.mode is AddrMode.ABS_X:
         # 65c816 ABS,X wraps within the current data bank.
-        return (cpu.db << 16) | ((insn.operand + cpu.x) & 0xFFFF)
+        return (cpu.db << 16) | ((insn.operand + x_off) & 0xFFFF)
     if insn.mode is AddrMode.ABS_Y:
-        return (cpu.db << 16) | ((insn.operand + cpu.y) & 0xFFFF)
+        return (cpu.db << 16) | ((insn.operand + y_off) & 0xFFFF)
     raise RuntimeError(f"effective addr undefined for {insn}")
-
-
-def _adc8(cpu: "CpuState", operand: int) -> None:
-    if cpu.p & FLAG_D:
-        raise RuntimeError("BCD arithmetic (D=1) is not supported in M1b")
-    a = cpu.a & 0xFF
-    op = operand & 0xFF
-    c = 1 if cpu.flag_c else 0
-    r = a + op + c
-    cpu._set_flag(FLAG_C, r > 0xFF)
-    r8 = r & 0xFF
-    # Signed overflow: signs of A and operand match, but differ from result.
-    cpu._set_flag(FLAG_V, bool((a ^ r8) & (op ^ r8) & 0x80))
-    cpu.a = (cpu.a & 0xFF00) | r8
-    cpu.set_zn(r8, 8)
-
-
-def _sbc8(cpu: "CpuState", operand: int) -> None:
-    # SBC = ADC with operand inverted (1's complement). C=1 means "no borrow".
-    _adc8(cpu, (operand & 0xFF) ^ 0xFF)
 
 
 def _cmp(cpu: "CpuState", lhs: int, rhs: int, width: int) -> None:
@@ -129,47 +113,136 @@ def _cmp(cpu: "CpuState", lhs: int, rhs: int, width: int) -> None:
     cpu.set_zn(diff, width)
 
 
+def _a_width(insn: Instruction, cpu: "CpuState") -> int:
+    """Return 8 or 16 for the A-side width of *insn*.
+
+    Prefers the analyzer tag; falls back to live P[M] for hand-constructed
+    instructions in unit tests.
+    """
+    if insn.a_width is not None:
+        return insn.a_width
+    return 8 if (cpu.p & FLAG_M) else 16
+
+
+def _x_width(insn: Instruction, cpu: "CpuState") -> int:
+    if insn.x_width is not None:
+        return insn.x_width
+    return 8 if (cpu.p & FLAG_X) else 16
+
+
+def _read_op(insn: Instruction, cpu: "CpuState", mem: Memory, width: int) -> int:
+    """Read the operand value at the requested width, honouring address mode."""
+    if insn.mode is AddrMode.IMM:
+        return insn.operand & ((1 << width) - 1)
+    ea = _effective_addr(insn, cpu)
+    if width == 8:
+        return mem.read8(ea)
+    return mem.read8(ea) | (mem.read8(ea + 1) << 8)
+
+
+def _write_a(cpu: "CpuState", value: int, width: int) -> None:
+    if width == 8:
+        cpu.a = (cpu.a & 0xFF00) | (value & 0xFF)
+    else:
+        cpu.a = value & 0xFFFF
+
+
+def _write_xr(cpu: "CpuState", value: int, width: int, *, target: str) -> None:
+    val = value & ((1 << width) - 1)
+    if width == 8:
+        if target == "x": cpu.x = (cpu.x & 0xFF00) | val
+        else:             cpu.y = (cpu.y & 0xFF00) | val
+    else:
+        if target == "x": cpu.x = val
+        else:             cpu.y = val
+
+
+def _write_mem(mem: Memory, addr: int, value: int, width: int) -> None:
+    mem.write8(addr, value & 0xFF)
+    if width == 16:
+        mem.write8(addr + 1, (value >> 8) & 0xFF)
+
+
+def _adc(cpu: "CpuState", operand: int, width: int) -> None:
+    if cpu.p & FLAG_D:
+        raise RuntimeError("BCD arithmetic (D=1) is not supported")
+    mask = (1 << width) - 1
+    a = cpu.a & mask
+    op = operand & mask
+    c = 1 if cpu.flag_c else 0
+    r = a + op + c
+    cpu._set_flag(FLAG_C, r > mask)
+    rw = r & mask
+    sign_bit = 1 << (width - 1)
+    cpu._set_flag(FLAG_V, bool((a ^ rw) & (op ^ rw) & sign_bit))
+    _write_a(cpu, rw, width)
+    cpu.set_zn(rw, width)
+
+
+def _sbc(cpu: "CpuState", operand: int, width: int) -> None:
+    mask = (1 << width) - 1
+    _adc(cpu, (operand & mask) ^ mask, width)
+
+
 def execute(insn: Instruction, cpu: "CpuState", mem: Memory,
             labels: dict[str, int]) -> int | None:
     """Execute *insn*. Returns a new PC if control-flow changed, else None."""
     op = insn.opcode
 
     if op == "LDA":
-        if insn.mode is AddrMode.IMM:
-            v = insn.operand & 0xFF
-        else:
-            v = mem.read8(_effective_addr(insn, cpu))
-        cpu.a = (cpu.a & 0xFF00) | v
-        cpu.set_zn(v, 8)
+        w = _a_width(insn, cpu)
+        v = _read_op(insn, cpu, mem, w)
+        _write_a(cpu, v, w)
+        cpu.set_zn(v, w)
         return None
 
     if op == "LDX":
-        if insn.mode is AddrMode.IMM:
-            v = insn.operand & 0xFF
-        else:
-            v = mem.read8(_effective_addr(insn, cpu))
-        cpu.x = (cpu.x & 0xFF00) | v
-        cpu.set_zn(v, 8)
+        w = _x_width(insn, cpu)
+        v = _read_op(insn, cpu, mem, w)
+        _write_xr(cpu, v, w, target="x")
+        cpu.set_zn(v, w)
         return None
 
     if op == "STA":
-        mem.write8(_effective_addr(insn, cpu), cpu.a & 0xFF)
+        w = _a_width(insn, cpu)
+        _write_mem(mem, _effective_addr(insn, cpu), cpu.a, w)
         return None
 
     if op == "STX":
-        mem.write8(_effective_addr(insn, cpu), cpu.x & 0xFF)
+        w = _x_width(insn, cpu)
+        _write_mem(mem, _effective_addr(insn, cpu), cpu.x, w)
         return None
 
-    if op == "INC":   # implied-A (M1a 8-bit only)
-        v = (cpu.a + 1) & 0xFF
-        cpu.a = (cpu.a & 0xFF00) | v
-        cpu.set_zn(v, 8)
+    if op == "INC":
+        w = _a_width(insn, cpu)
+        if insn.mode is AddrMode.IMPLIED:
+            mask = (1 << w) - 1
+            v = ((cpu.a & mask) + 1) & mask
+            _write_a(cpu, v, w)
+            cpu.set_zn(v, w)
+        else:
+            ea = _effective_addr(insn, cpu)
+            cur = mem.read8(ea) if w == 8 else (mem.read8(ea) | (mem.read8(ea + 1) << 8))
+            mask = (1 << w) - 1
+            v = (cur + 1) & mask
+            _write_mem(mem, ea, v, w)
+            cpu.set_zn(v, w)
         return None
 
     if op == "DEC":
-        v = (cpu.a - 1) & 0xFF
-        cpu.a = (cpu.a & 0xFF00) | v
-        cpu.set_zn(v, 8)
+        w = _a_width(insn, cpu)
+        if insn.mode is AddrMode.IMPLIED:
+            mask = (1 << w) - 1
+            v = ((cpu.a & mask) - 1) & mask
+            _write_a(cpu, v, w)
+            cpu.set_zn(v, w)
+        else:
+            ea = _effective_addr(insn, cpu)
+            cur = mem.read8(ea) if w == 8 else (mem.read8(ea) | (mem.read8(ea + 1) << 8))
+            mask = (1 << w) - 1
+            v = (cur - 1) & mask
+            _write_mem(mem, ea, v, w)
+            cpu.set_zn(v, w)
         return None
 
     if op == "BRA":
@@ -182,39 +255,46 @@ def execute(insn: Instruction, cpu: "CpuState", mem: Memory,
         return labels[insn.operand]
 
     if op == "ADC":
-        v = insn.operand & 0xFF if insn.mode is AddrMode.IMM else mem.read8(_effective_addr(insn, cpu))
-        _adc8(cpu, v)
+        w = _a_width(insn, cpu)
+        _adc(cpu, _read_op(insn, cpu, mem, w), w)
         return None
     if op == "SBC":
-        v = insn.operand & 0xFF if insn.mode is AddrMode.IMM else mem.read8(_effective_addr(insn, cpu))
-        _sbc8(cpu, v)
+        w = _a_width(insn, cpu)
+        _sbc(cpu, _read_op(insn, cpu, mem, w), w)
         return None
-    if op == "AND":
-        v = insn.operand & 0xFF if insn.mode is AddrMode.IMM else mem.read8(_effective_addr(insn, cpu))
-        r = (cpu.a & 0xFF) & v
-        cpu.a = (cpu.a & 0xFF00) | r
-        cpu.set_zn(r, 8)
-        return None
-    if op == "ORA":
-        v = insn.operand & 0xFF if insn.mode is AddrMode.IMM else mem.read8(_effective_addr(insn, cpu))
-        r = (cpu.a & 0xFF) | v
-        cpu.a = (cpu.a & 0xFF00) | r
-        cpu.set_zn(r, 8)
-        return None
-    if op == "EOR":
-        v = insn.operand & 0xFF if insn.mode is AddrMode.IMM else mem.read8(_effective_addr(insn, cpu))
-        r = (cpu.a & 0xFF) ^ v
-        cpu.a = (cpu.a & 0xFF00) | r
-        cpu.set_zn(r, 8)
+
+    if op in ("AND", "ORA", "EOR"):
+        w = _a_width(insn, cpu)
+        v = _read_op(insn, cpu, mem, w)
+        mask = (1 << w) - 1
+        a = cpu.a & mask
+        if   op == "AND": r = a & v
+        elif op == "ORA": r = a | v
+        else:             r = a ^ v
+        _write_a(cpu, r, w)
+        cpu.set_zn(r, w)
         return None
 
     if op == "PHA":
-        _push8(cpu, mem, cpu.a & 0xFF)
+        w = _a_width(insn, cpu)
+        if w == 16:
+            _push8(cpu, mem, (cpu.a >> 8) & 0xFF)
+            _push8(cpu, mem, cpu.a & 0xFF)
+        else:
+            _push8(cpu, mem, cpu.a & 0xFF)
         return None
     if op == "PLA":
-        v = _pull8(cpu, mem)
-        cpu.a = (cpu.a & 0xFF00) | v
-        cpu.set_zn(v, 8)
+        w = _a_width(insn, cpu)
+        if w == 16:
+            lo = _pull8(cpu, mem)
+            hi = _pull8(cpu, mem)
+            v = (hi << 8) | lo
+            cpu.a = v
+            cpu.set_zn(v, 16)
+        else:
+            v = _pull8(cpu, mem)
+            cpu.a = (cpu.a & 0xFF00) | v
+            cpu.set_zn(v, 8)
         return None
     if op == "PHP":
         _push8(cpu, mem, cpu.p)
@@ -226,22 +306,23 @@ def execute(insn: Instruction, cpu: "CpuState", mem: Memory,
     if op == "RTS":
         raise _Halt
 
-    # --- M1d helpers (8-bit forms; 16-bit gated path comes in Task 5) ---
+    # --- M1d helpers (width-aware) ---
     if op == "STZ":
-        mem.write8(_effective_addr(insn, cpu), 0)
+        w = _a_width(insn, cpu)
+        _write_mem(mem, _effective_addr(insn, cpu), 0, w)
         return None
 
     if op == "CMP":
-        v = insn.operand & 0xFF if insn.mode is AddrMode.IMM else mem.read8(_effective_addr(insn, cpu))
-        _cmp(cpu, cpu.a, v, 8)
+        w = _a_width(insn, cpu)
+        _cmp(cpu, cpu.a, _read_op(insn, cpu, mem, w), w)
         return None
     if op == "CPX":
-        v = insn.operand & 0xFF if insn.mode is AddrMode.IMM else mem.read8(_effective_addr(insn, cpu))
-        _cmp(cpu, cpu.x, v, 8)
+        w = _x_width(insn, cpu)
+        _cmp(cpu, cpu.x, _read_op(insn, cpu, mem, w), w)
         return None
     if op == "CPY":
-        v = insn.operand & 0xFF if insn.mode is AddrMode.IMM else mem.read8(_effective_addr(insn, cpu))
-        _cmp(cpu, cpu.y, v, 8)
+        w = _x_width(insn, cpu)
+        _cmp(cpu, cpu.y, _read_op(insn, cpu, mem, w), w)
         return None
 
     if op == "CLC":
@@ -261,35 +342,40 @@ def execute(insn: Instruction, cpu: "CpuState", mem: Memory,
         return labels[insn.operand] if cpu.flag_n else None
 
     if op == "ASL":
-        # 8-bit only here; 16-bit branch added in Task 5.
+        w = _a_width(insn, cpu)
+        mask = (1 << w) - 1
+        sign = 1 << (w - 1)
         if insn.mode is AddrMode.IMPLIED:
-            v = cpu.a & 0xFF
-            r = (v << 1) & 0xFF
-            cpu._set_flag(FLAG_C, bool(v & 0x80))
-            cpu.a = (cpu.a & 0xFF00) | r
-            cpu.set_zn(r, 8)
+            v = cpu.a & mask
+            r = (v << 1) & mask
+            cpu._set_flag(FLAG_C, bool(v & sign))
+            _write_a(cpu, r, w)
+            cpu.set_zn(r, w)
         else:
             ea = _effective_addr(insn, cpu)
-            v = mem.read8(ea)
-            r = (v << 1) & 0xFF
-            cpu._set_flag(FLAG_C, bool(v & 0x80))
-            mem.write8(ea, r)
-            cpu.set_zn(r, 8)
+            v = mem.read8(ea) if w == 8 else (mem.read8(ea) | (mem.read8(ea + 1) << 8))
+            r = (v << 1) & mask
+            cpu._set_flag(FLAG_C, bool(v & sign))
+            _write_mem(mem, ea, r, w)
+            cpu.set_zn(r, w)
         return None
+
     if op == "LSR":
+        w = _a_width(insn, cpu)
+        mask = (1 << w) - 1
         if insn.mode is AddrMode.IMPLIED:
-            v = cpu.a & 0xFF
+            v = cpu.a & mask
             r = v >> 1
             cpu._set_flag(FLAG_C, bool(v & 0x01))
-            cpu.a = (cpu.a & 0xFF00) | r
-            cpu.set_zn(r, 8)
+            _write_a(cpu, r, w)
+            cpu.set_zn(r, w)
         else:
             ea = _effective_addr(insn, cpu)
-            v = mem.read8(ea)
+            v = mem.read8(ea) if w == 8 else (mem.read8(ea) | (mem.read8(ea + 1) << 8))
             r = v >> 1
             cpu._set_flag(FLAG_C, bool(v & 0x01))
-            mem.write8(ea, r)
-            cpu.set_zn(r, 8)
+            _write_mem(mem, ea, r, w)
+            cpu.set_zn(r, w)
         return None
 
     if op == "REP":

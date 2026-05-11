@@ -572,3 +572,118 @@ def test_refsim_sep_sets_status_bits():
     cpu = _make_cpu(p=0x04)   # nothing set besides I
     _exec_one(Instruction("SEP", AddrMode.IMM, 0x20), cpu)
     assert cpu.p & 0x20 == 0x20
+
+
+# --- M1d Task 5: width-aware execution ------------------------------------
+def _make_a16_x16():
+    cpu = CpuState()
+    cpu.p = 0x04   # I=1, M=0, X=0  (16-bit A and X)
+    return cpu
+
+
+def _tag(insn, *, a=None, x=None):
+    insn.a_width = a
+    insn.x_width = x
+    return insn
+
+
+def test_refsim_lda_imm_16bit_via_tag():
+    cpu = _make_a16_x16()
+    ins = _tag(Instruction("LDA", AddrMode.IMM, 0x1234), a=16)
+    _exec_one(ins, cpu)
+    assert cpu.a == 0x1234
+
+
+def test_refsim_lda_dp_16bit_via_tag():
+    cpu = _make_a16_x16()
+    mem = Memory(); mem.write8(0x10, 0x34); mem.write8(0x11, 0x12)
+    ins = _tag(Instruction("LDA", AddrMode.DP, 0x10), a=16)
+    _exec_one(ins, cpu, mem)
+    assert cpu.a == 0x1234
+
+
+def test_refsim_sta_dp_16bit_writes_two_bytes():
+    cpu = _make_a16_x16(); cpu.a = 0xBEEF
+    mem = Memory()
+    ins = _tag(Instruction("STA", AddrMode.DP, 0x20), a=16)
+    _exec_one(ins, cpu, mem)
+    assert mem.read8(0x20) == 0xEF
+    assert mem.read8(0x21) == 0xBE
+
+
+def test_refsim_inc_a_16bit():
+    cpu = _make_a16_x16(); cpu.a = 0x00FF
+    ins = _tag(Instruction("INC", AddrMode.IMPLIED, None), a=16)
+    _exec_one(ins, cpu)
+    assert cpu.a == 0x0100   # no truncation to 8-bit
+
+
+def test_refsim_adc_imm_16bit_carries_correctly():
+    cpu = _make_a16_x16(); cpu.a = 0x00FF
+    ins = _tag(Instruction("ADC", AddrMode.IMM, 0x0001), a=16)
+    _exec_one(ins, cpu)
+    assert cpu.a == 0x0100
+    assert cpu.flag_c is False
+
+
+def test_refsim_adc_imm_16bit_overflow_to_carry():
+    cpu = _make_a16_x16(); cpu.a = 0xFFFF
+    ins = _tag(Instruction("ADC", AddrMode.IMM, 0x0001), a=16)
+    _exec_one(ins, cpu)
+    assert cpu.a == 0x0000
+    assert cpu.flag_c is True
+
+
+def test_refsim_cmp_imm_16bit():
+    cpu = _make_a16_x16(); cpu.a = 0x1234
+    ins = _tag(Instruction("CMP", AddrMode.IMM, 0x1234), a=16)
+    _exec_one(ins, cpu)
+    assert cpu.flag_z is True and cpu.flag_c is True
+    assert cpu.a == 0x1234   # unchanged
+
+
+def test_refsim_asl_a_16bit_carries_msb():
+    cpu = _make_a16_x16(); cpu.a = 0x8000
+    ins = _tag(Instruction("ASL", AddrMode.IMPLIED, None), a=16)
+    _exec_one(ins, cpu)
+    assert cpu.a == 0x0000
+    assert cpu.flag_c is True
+
+
+def test_refsim_lsr_a_16bit_carries_lsb():
+    cpu = _make_a16_x16(); cpu.a = 0x0001
+    ins = _tag(Instruction("LSR", AddrMode.IMPLIED, None), a=16)
+    _exec_one(ins, cpu)
+    assert cpu.a == 0x0000
+    assert cpu.flag_c is True
+
+
+def test_refsim_pha_pla_16bit_round_trip():
+    cpu = _make_a16_x16(); cpu.a = 0xCAFE
+    mem = Memory()
+    push = _tag(Instruction("PHA", AddrMode.IMPLIED, None), a=16)
+    pull = _tag(Instruction("PLA", AddrMode.IMPLIED, None), a=16)
+    _exec_one(push, cpu, mem)
+    cpu.a = 0   # clobber to prove pull restores
+    _exec_one(pull, cpu, mem)
+    assert cpu.a == 0xCAFE
+
+
+def test_refsim_stz_16bit_writes_two_zero_bytes():
+    cpu = _make_a16_x16()
+    mem = Memory(); mem.write8(0x10, 0xFF); mem.write8(0x11, 0xFF)
+    ins = _tag(Instruction("STZ", AddrMode.DP, 0x10), a=16)
+    _exec_one(ins, cpu, mem)
+    assert mem.read8(0x10) == 0
+    assert mem.read8(0x11) == 0
+
+
+def test_refsim_indexed_dpx_with_16bit_x():
+    cpu = _make_a16_x16(); cpu.x = 0x0100
+    mem = Memory(); mem.write8(0x0102, 0x42)
+    # DP=0x00, operand=0x02; with X=0x100 (16-bit), EA = 0+2+0x100 = 0x102.
+    ins = _tag(Instruction("LDA", AddrMode.DP_X, 0x02), a=16, x=16)
+    # Memory now needs two bytes for 16-bit LDA: 0x0102 and 0x0103.
+    mem.write8(0x0103, 0x00)
+    _exec_one(ins, cpu, mem)
+    assert cpu.a == 0x0042
