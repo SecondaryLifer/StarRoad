@@ -252,6 +252,94 @@ def _emit_insn(insn: Instruction) -> str:
             + _set_zn8("cpu->a")
         )
 
+    # --- M1d helpers (8-bit emission only; 16-bit gating added in Task 7) ---
+    if op == "STZ":
+        return f"    mem[{_ea(insn)}] = 0;\n"
+
+    if op in ("CMP", "CPX", "CPY"):
+        reg = {"CMP": "cpu->a", "CPX": "cpu->x", "CPY": "cpu->y"}[op]
+        v_expr = (f"0x{insn.operand:02X}" if insn.mode is AddrMode.IMM
+                  else f"mem[{_ea(insn)}]")
+        return (
+            "    {\n"
+            f"      uint8_t _a = (uint8_t)({reg});\n"
+            f"      uint8_t _b = (uint8_t)({v_expr});\n"
+            "      uint8_t _r = (uint8_t)(_a - _b);\n"
+            "      cpu->p = (cpu->p & ~0x83)\n"   # clear N Z C
+            "             | (_a >= _b ? 0x01 : 0)\n"
+            "             | (_r == 0 ? 0x02 : 0)\n"
+            "             | (_r & 0x80);\n"
+            "    }\n"
+        )
+
+    if op == "CLC":
+        return "    cpu->p &= ~0x01;\n"
+    if op == "SEC":
+        return "    cpu->p |= 0x01;\n"
+
+    if op == "BCC":
+        return f"    if (!(cpu->p & 0x01)) goto L_{insn.operand};\n"
+    if op == "BCS":
+        return f"    if (cpu->p & 0x01) goto L_{insn.operand};\n"
+    if op == "BPL":
+        return f"    if (!(cpu->p & 0x80)) goto L_{insn.operand};\n"
+    if op == "BMI":
+        return f"    if (cpu->p & 0x80) goto L_{insn.operand};\n"
+
+    if op == "ASL":
+        if insn.mode is AddrMode.IMPLIED:
+            return (
+                "    {\n"
+                "      uint8_t _v = (uint8_t)cpu->a;\n"
+                "      uint8_t _r = (uint8_t)(_v << 1);\n"
+                "      cpu->p = (cpu->p & ~0x83)\n"
+                "             | ((_v & 0x80) ? 0x01 : 0)\n"
+                "             | (_r == 0 ? 0x02 : 0)\n"
+                "             | (_r & 0x80);\n"
+                "      cpu->a = (cpu->a & 0xFF00) | _r;\n"
+                "    }\n"
+            )
+        return (
+            "    {\n"
+            f"      uint16_t _ea = {_ea(insn)};\n"
+            "      uint8_t _v = mem[_ea];\n"
+            "      uint8_t _r = (uint8_t)(_v << 1);\n"
+            "      cpu->p = (cpu->p & ~0x83)\n"
+            "             | ((_v & 0x80) ? 0x01 : 0)\n"
+            "             | (_r == 0 ? 0x02 : 0)\n"
+            "             | (_r & 0x80);\n"
+            "      mem[_ea] = _r;\n"
+            "    }\n"
+        )
+    if op == "LSR":
+        if insn.mode is AddrMode.IMPLIED:
+            return (
+                "    {\n"
+                "      uint8_t _v = (uint8_t)cpu->a;\n"
+                "      uint8_t _r = (uint8_t)(_v >> 1);\n"
+                "      cpu->p = (cpu->p & ~0x83)\n"
+                "             | ((_v & 0x01) ? 0x01 : 0)\n"
+                "             | (_r == 0 ? 0x02 : 0);\n"
+                "      cpu->a = (cpu->a & 0xFF00) | _r;\n"
+                "    }\n"
+            )
+        return (
+            "    {\n"
+            f"      uint16_t _ea = {_ea(insn)};\n"
+            "      uint8_t _v = mem[_ea];\n"
+            "      uint8_t _r = (uint8_t)(_v >> 1);\n"
+            "      cpu->p = (cpu->p & ~0x83)\n"
+            "             | ((_v & 0x01) ? 0x01 : 0)\n"
+            "             | (_r == 0 ? 0x02 : 0);\n"
+            "      mem[_ea] = _r;\n"
+            "    }\n"
+        )
+
+    if op == "REP":
+        return f"    cpu->p &= ~0x{insn.operand & 0xFF:02X};\n"
+    if op == "SEP":
+        return f"    cpu->p |= 0x{insn.operand & 0xFF:02X};\n"
+
     raise TranspileError(f"unhandled opcode {op}")
 
 

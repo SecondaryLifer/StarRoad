@@ -1,6 +1,7 @@
 """Tests for tools/transpile_65c816.py."""
 from __future__ import annotations
 
+import textwrap
 from pathlib import Path
 
 import pytest
@@ -8,6 +9,7 @@ import pytest
 from tools.transpile_65c816 import (
     Label,
     TranspileError,
+    emit_routine,
     parse_first_label,
 )
 
@@ -205,3 +207,96 @@ def test_emit_routine_with_indexed_modes(tmp_path: Path) -> None:
     # ABS,Y uses cpu->y and the data-bank shift.
     assert "0x3000 + cpu->y" in c_text
     assert "cpu->db << 16" in c_text
+
+
+def _emit(tmp_path: Path, body: str) -> str:
+    src = tmp_path / "t.asm"
+    src.write_text(textwrap.dedent(body).lstrip())
+    out = tmp_path / "out"
+    out.mkdir()
+    c_path, _ = emit_routine(src, "ENTRY", out)
+    return c_path.read_text()
+
+
+def test_emit_stz_dp(tmp_path):
+    c = _emit(tmp_path, """
+        ENTRY:
+            .A8
+            .X8
+            STZ.b $10
+            RTS
+    """)
+    assert "mem[((cpu->dp + 0x10) & 0xFFFF)] = 0;" in c
+
+
+def test_emit_cmp_imm(tmp_path):
+    c = _emit(tmp_path, """
+        ENTRY:
+            .A8
+            .X8
+            CMP.b #$05
+            RTS
+    """)
+    # Spot-check: emitted C should compare A to 0x05 and set N/Z/C.
+    assert "0x01" in c   # carry bit
+    assert "0x05" in c
+    assert "cpu->a" in c.lower() or "cpu->A" in c
+
+
+def test_emit_clc_sec(tmp_path):
+    c = _emit(tmp_path, """
+        ENTRY:
+            .A8
+            .X8
+            CLC
+            SEC
+            RTS
+    """)
+    assert "cpu->p &= ~0x01" in c
+    assert "cpu->p |= 0x01" in c
+
+
+def test_emit_branches(tmp_path):
+    c = _emit(tmp_path, """
+        ENTRY:
+            .A8
+            .X8
+            BCC.b T1
+            BCS.b T2
+            BPL.b T3
+            BMI.b T4
+        T1:
+        T2:
+        T3:
+        T4:
+            RTS
+    """)
+    # Each branch emits a goto on the appropriate flag.
+    assert "if (!(cpu->p & 0x01)) goto L_T1" in c   # BCC
+    assert "if (cpu->p & 0x01) goto L_T2" in c       # BCS
+    assert "if (!(cpu->p & 0x80)) goto L_T3" in c    # BPL
+    assert "if (cpu->p & 0x80) goto L_T4" in c       # BMI
+
+
+def test_emit_asl_a(tmp_path):
+    c = _emit(tmp_path, """
+        ENTRY:
+            .A8
+            .X8
+            ASL
+            RTS
+    """)
+    assert "cpu->a" in c.lower()
+
+
+def test_emit_rep_sep(tmp_path):
+    c = _emit(tmp_path, """
+        ENTRY:
+            .A8
+            .X8
+            REP.b #$30
+            SEP.b #$20
+            RTS
+    """)
+    assert "cpu->p &= ~0x30" in c
+    assert "cpu->p |= 0x20" in c
