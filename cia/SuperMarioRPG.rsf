@@ -1,0 +1,103 @@
+# Minimal homebrew application RSF for makerom.
+# Title / category / dependencies are stock for a 3DS Application built
+# against libctru. UniqueId is in the homebrew range (0xFF000-0xFFFFF).
+
+BasicInfo:
+  Title                   : "SuperMarioRPG"
+  CompanyCode             : "00"
+  ProductCode             : "CTR-P-SMRP"
+  ContentType             : Application
+  Logo                    : Homebrew
+
+TitleInfo:
+  Category                : Application
+  UniqueId                : 0xFF330
+
+Option:
+  UseOnSD                 : true
+  FreeProductCode         : true
+  MediaFootPadding        : false
+  EnableCrypt             : false
+  EnableCompress          : true
+
+AccessControlInfo:
+  CoreVersion                   : 2
+
+  UseExtSaveData                : false
+
+  FileSystemAccess:
+    - DirectSdmc
+
+  IoAccessControl:
+    - FsMountNand
+    - FsMountNandRoWrite
+    - FsMountTwln
+    - FsMountWnand
+    - FsMountCardSpi
+    - UseSdif3
+    - CreateSeed
+    - UseCardSpi
+    - SDApplication
+
+  IdealProcessor                : 0
+  AffinityMask                  : 1
+
+  Priority                      : 16
+
+  MaxCpu                        : 0x9E
+
+  DisableDebug                  : false
+  EnableForceDebug              : false
+  CanWriteSharedPage            : true
+  CanUsePrivilegedPriority      : false
+  CanUseNonAlphabetAndNumber    : true
+  PermitMainFunctionArgument    : true
+  CanShareDeviceMemory          : true
+  RunnableOnSleep               : false
+  SpecialMemoryArrange          : true
+
+  MemoryType                    : Application
+
+  SystemMode                    : 64MB
+  SystemModeExt                 : 124MB
+  CpuSpeed                      : 804MHz
+  EnableL2Cache                 : true
+
+  MainThreadPriority            : 24
+
+SystemControlInfo:
+  SaveDataSize                  : 128KB
+  RemasterVersion               : 0
+  StackSize                     : 0x40000
+
+  Dependency:
+    ac:        0x0004013000002402L
+    am:        0x0004013000001502L
+    boss:      0x0004013000003402L
+    camera:    0x0004013000001602L
+    cfg:       0x0004013000001702L
+    codec:     0x0004013000001802L
+    csnd:      0x0004013000002702L
+    dlp:       0x0004013000002802L
+    dsp:       0x0004013000001a02L
+    friends:   0x0004013000003202L
+    gpio:      0x0004013000001b02L
+    gsp:       0x0004013000001c02L
+    hid:       0x0004013000001d02L
+    http:      0x0004013000002902L
+    i2c:       0x0004013000001e02L
+    ir:        0x0004013000003302L
+    mcu:       0x0004013000001f02L
+    mic:       0x0004013000002002L
+    ndm:       0x0004013000002b02L
+    news:      0x0004013000003502L
+    nfc:       0x0004013000004002L
+    nim:       0x0004013000002c02L
+    nwm:       0x0004013000002d02L
+    pdn:       0x0004013000002102L
+    ps:        0x0004013000003102L
+    ptm:       0x0004013000002202L
+    ro:        0x0004013000003702L
+    socket:    0x0004013000002e02L
+    spi:       0x0004013000002302L
+    ssl:       0x0004013000002f02L
