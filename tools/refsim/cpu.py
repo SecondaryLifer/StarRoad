@@ -92,6 +92,26 @@ def _effective_addr(insn: Instruction, cpu: "CpuState") -> int:
     raise RuntimeError(f"effective addr undefined for {insn}")
 
 
+def _adc8(cpu: "CpuState", operand: int) -> None:
+    if cpu.p & FLAG_D:
+        raise RuntimeError("BCD arithmetic (D=1) is not supported in M1b")
+    a = cpu.a & 0xFF
+    op = operand & 0xFF
+    c = 1 if cpu.flag_c else 0
+    r = a + op + c
+    cpu._set_flag(FLAG_C, r > 0xFF)
+    r8 = r & 0xFF
+    # Signed overflow: signs of A and operand match, but differ from result.
+    cpu._set_flag(FLAG_V, bool((a ^ r8) & (op ^ r8) & 0x80))
+    cpu.a = (cpu.a & 0xFF00) | r8
+    cpu.set_zn(r8, 8)
+
+
+def _sbc8(cpu: "CpuState", operand: int) -> None:
+    # SBC = ADC with operand inverted (1's complement). C=1 means "no borrow".
+    _adc8(cpu, (operand & 0xFF) ^ 0xFF)
+
+
 def execute(insn: Instruction, cpu: "CpuState", mem: Memory,
             labels: dict[str, int]) -> int | None:
     """Execute *insn*. Returns a new PC if control-flow changed, else None."""
@@ -143,6 +163,15 @@ def execute(insn: Instruction, cpu: "CpuState", mem: Memory,
         return labels[insn.operand] if not cpu.flag_z else None
     if op == "JMP":
         return labels[insn.operand]
+
+    if op == "ADC":
+        v = insn.operand & 0xFF if insn.mode is AddrMode.IMM else mem.read8(_effective_addr(insn, cpu))
+        _adc8(cpu, v)
+        return None
+    if op == "SBC":
+        v = insn.operand & 0xFF if insn.mode is AddrMode.IMM else mem.read8(_effective_addr(insn, cpu))
+        _sbc8(cpu, v)
+        return None
 
     if op == "PHA":
         _push8(cpu, mem, cpu.a & 0xFF)

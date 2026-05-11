@@ -266,3 +266,81 @@ def test_run_php_plp_round_trip() -> None:
         Instruction("RTS", AddrMode.IMPLIED, None),
     ], {})
     assert cpu.p == 0x80
+
+
+# --- M1b: arithmetic ------------------------------------------------------
+def test_run_adc_simple_no_carry() -> None:
+    from tools.refsim.decoder import AddrMode, Instruction
+    cpu = _run_one([
+        Instruction("LDA", AddrMode.IMM, 0x05),
+        Instruction("ADC", AddrMode.IMM, 0x03),
+        Instruction("RTS", AddrMode.IMPLIED, None),
+    ])
+    assert cpu.a == 0x08
+    assert cpu.flag_c is False
+    assert cpu.flag_v is False
+    assert cpu.flag_z is False
+
+
+def test_run_adc_sets_carry_on_overflow_unsigned() -> None:
+    from tools.refsim.decoder import AddrMode, Instruction
+    cpu = _run_one([
+        Instruction("LDA", AddrMode.IMM, 0xFF),
+        Instruction("ADC", AddrMode.IMM, 0x01),
+        Instruction("RTS", AddrMode.IMPLIED, None),
+    ])
+    assert cpu.a == 0x00
+    assert cpu.flag_c is True
+    assert cpu.flag_z is True
+
+
+def test_run_adc_sets_v_on_signed_overflow() -> None:
+    from tools.refsim.decoder import AddrMode, Instruction
+    # 0x50 + 0x50 = 0xA0; both positive operands, negative result -> V set.
+    cpu = _run_one([
+        Instruction("LDA", AddrMode.IMM, 0x50),
+        Instruction("ADC", AddrMode.IMM, 0x50),
+        Instruction("RTS", AddrMode.IMPLIED, None),
+    ])
+    assert cpu.a == 0xA0
+    assert cpu.flag_v is True
+    assert cpu.flag_n is True
+
+
+def test_run_sbc_simple_with_initial_carry_set() -> None:
+    from tools.refsim.decoder import AddrMode, Instruction
+    # 65c816 SBC needs C pre-set for a clean subtract.
+    # 10 - 3 = 7 (C stays set => no borrow).
+    cpu = _run_one([
+        Instruction("LDA", AddrMode.IMM, 0x0A),
+        Instruction("SBC", AddrMode.IMM, 0x03),
+        Instruction("RTS", AddrMode.IMPLIED, None),
+    ], initial_p=0x35)  # C=1
+    assert cpu.a == 0x07
+    assert cpu.flag_c is True
+
+
+def test_run_sbc_clears_carry_on_borrow() -> None:
+    from tools.refsim.decoder import AddrMode, Instruction
+    # 0x05 - 0x10 with C=1: result = 0xF5, C cleared (borrow).
+    cpu = _run_one([
+        Instruction("LDA", AddrMode.IMM, 0x05),
+        Instruction("SBC", AddrMode.IMM, 0x10),
+        Instruction("RTS", AddrMode.IMPLIED, None),
+    ], initial_p=0x35)
+    assert cpu.a == 0xF5
+    assert cpu.flag_c is False
+
+
+def test_run_adc_with_d_flag_set_raises() -> None:
+    from tools.refsim.cpu import CpuState, run
+    from tools.refsim.memory import Memory
+    from tools.refsim.decoder import AddrMode, Instruction
+    cpu = CpuState(p=0x3C)   # D=1 + I=1 + M=1 + X=1
+    mem = Memory()
+    with pytest.raises(RuntimeError):
+        run(cpu, mem, [
+            Instruction("LDA", AddrMode.IMM, 0x05),
+            Instruction("ADC", AddrMode.IMM, 0x03),
+            Instruction("RTS", AddrMode.IMPLIED, None),
+        ], {})
