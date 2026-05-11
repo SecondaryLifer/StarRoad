@@ -53,14 +53,17 @@ _SUPPORTED = {
     "BCC", "BCS", "BPL", "BMI",
     "ASL", "LSR",
     "REP", "SEP",
+    # M1e: subroutine calls
+    "JSR", "JSL", "RTL",
 }
 
-_BRANCHES = {"BNE", "BEQ", "BRA", "JMP", "BCC", "BCS", "BPL", "BMI"}
+_BRANCHES = {"BNE", "BEQ", "BRA", "JMP", "BCC", "BCS", "BPL", "BMI", "JSR", "JSL"}
 _IMPLIED_OPS = {
     "RTS", "INC", "DEC",
     "PHA", "PLA", "PHP", "PLP",
     "CLC", "SEC",
     "ASL", "LSR",   # accumulator-implicit forms (operand = None)
+    "RTL",   # M1e
 }
 
 _LABEL_RE = re.compile(r"^([A-Za-z_][A-Za-z0-9_]*)\s*:")

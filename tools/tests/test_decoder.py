@@ -212,3 +212,31 @@ def test_decoder_no_entry_directives_returns_none_pair(tmp_path):
     """)
     insns, labels, entry = decode_routine_with_labels(src, "ENTRY")
     assert entry == {"a": None, "x": None}
+
+
+@pytest.mark.parametrize("mnemonic", ["JSR", "JSL"])
+def test_decoder_accepts_subroutine_calls(tmp_path, mnemonic):
+    suffix = ".l" if mnemonic == "JSL" else ".w"
+    src = _write(tmp_path, f"""
+        ENTRY:
+            .A8
+            .X8
+            {mnemonic}{suffix} TARGET
+            RTS
+    """)
+    insns, labels, _ = decode_routine_with_labels(src, "ENTRY")
+    assert insns[0].opcode == mnemonic
+    assert insns[0].mode is AddrMode.LABEL
+    assert insns[0].operand == "TARGET"
+
+
+def test_decoder_accepts_rtl(tmp_path):
+    src = _write(tmp_path, """
+        ENTRY:
+            .A8
+            .X8
+            RTL
+    """)
+    insns, _, _ = decode_routine_with_labels(src, "ENTRY")
+    assert insns[0].opcode == "RTL"
+    assert insns[0].mode is AddrMode.IMPLIED
