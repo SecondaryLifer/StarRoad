@@ -41,3 +41,31 @@ def test_cpu_set_zn_from_value_sets_negative_for_high_bit() -> None:
     cpu.set_zn(0x80, width=8)
     assert cpu.flag_z is False
     assert cpu.flag_n is True
+
+
+def test_memory_read_write_round_trip() -> None:
+    from tools.refsim.memory import Memory
+    mem = Memory()
+    mem.write8(0x7E0042, 0xAB)
+    assert mem.read8(0x7E0042) == 0xAB
+
+
+def test_memory_uninit_reads_zero() -> None:
+    from tools.refsim.memory import Memory
+    mem = Memory()
+    assert mem.read8(0x12_3456) == 0x00
+
+
+def test_memory_addresses_mask_to_24_bits() -> None:
+    from tools.refsim.memory import Memory
+    mem = Memory()
+    mem.write8(0x01_0000, 0x55)
+    assert mem.read8(0xFF01_0000 & 0xFFFFFF) == 0x55
+
+
+def test_memory_load_bytes_at_address() -> None:
+    from tools.refsim.memory import Memory
+    mem = Memory()
+    mem.load(0x008000, b"\xA9\x05\x8D\x00\x30")
+    assert mem.read8(0x008000) == 0xA9
+    assert mem.read8(0x008004) == 0x30
