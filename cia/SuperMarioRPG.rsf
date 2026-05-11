@@ -37,7 +37,6 @@ AccessControlInfo:
     - UseSdif3
     - CreateSeed
     - UseCardSpi
-    - SDApplication
 
   IdealProcessor                : 0
   AffinityMask                  : 1
@@ -58,12 +57,84 @@ AccessControlInfo:
 
   MemoryType                    : Application
 
+  HandleTableSize               : 200
+
   SystemMode                    : 64MB
   SystemModeExt                 : 124MB
   CpuSpeed                      : 804MHz
   EnableL2Cache                 : true
 
-  MainThreadPriority            : 24
+  # Minimum service whitelist for the M0 splash: APT mainloop, GFX (citro3d
+  # / citro2d need GPU + LCD), HID input, FS for romfs, plus the few extras
+  # libctru's init touches. M1+ may extend this list (audio, IR, etc.) as
+  # needed. Cap is 34 entries.
+  ServiceAccessControl:
+    - APT:U
+    - ac:u
+    - cfg:u
+    - dsp::DSP
+    - fs:USER
+    - gsp::Gpu
+    - gsp::Lcd
+    - hid:USER
+    - ndm:u
+    - ps:ps
+    - ptm:u
+    - "srv:"
+
+  # Kernel syscall whitelist used by libctru. These are the ones the runtime
+  # actually calls -- minimum set for a multi-threaded GFX/audio app.
+  SystemCallAccess:
+    ArbitrateAddress: 34
+    Break: 60
+    CancelTimer: 28
+    ClearEvent: 25
+    ClearTimer: 29
+    CloseHandle: 35
+    ConnectToPort: 45
+    ControlMemory: 1
+    CreateAddressArbiter: 33
+    CreateEvent: 23
+    CreateMemoryBlock: 30
+    CreateMutex: 19
+    CreateSemaphore: 21
+    CreateThread: 8
+    CreateTimer: 26
+    DuplicateHandle: 39
+    ExitProcess: 3
+    ExitThread: 9
+    GetCurrentProcessorNumber: 17
+    GetHandleInfo: 41
+    GetProcessId: 53
+    GetProcessIdOfThread: 54
+    GetProcessIdealProcessor: 5
+    GetProcessInfo: 49
+    GetResourceLimit: 56
+    GetResourceLimitCurrentValues: 58
+    GetResourceLimitLimitValues: 57
+    GetSystemInfo: 42
+    GetSystemTick: 40
+    GetThreadContext: 59
+    GetThreadId: 55
+    GetThreadIdealProcessor: 15
+    GetThreadInfo: 43
+    GetThreadPriority: 11
+    MapMemoryBlock: 31
+    OutputDebugString: 61
+    QueryMemory: 2
+    ReleaseMutex: 20
+    ReleaseSemaphore: 22
+    SendSyncRequest1: 46
+    SendSyncRequest2: 47
+    SendSyncRequest3: 48
+    SendSyncRequest: 50
+    SetThreadPriority: 12
+    SetTimer: 27
+    SignalEvent: 24
+    SleepThread: 10
+    UnmapMemoryBlock: 32
+    WaitSynchronization1: 36
+    WaitSynchronizationN: 37
 
 SystemControlInfo:
   SaveDataSize                  : 128KB
