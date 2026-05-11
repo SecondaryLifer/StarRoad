@@ -490,6 +490,13 @@ def _emit_insn(insn: Instruction) -> str:
     if op == "SEP":
         return f"    cpu->p |= 0x{insn.operand & 0xFF:02X};\n"
 
+    # --- M1e: subroutine calls (C-call-stack convention) ---
+    if op in ("JSR", "JSL"):
+        return f"    smrpg_{insn.operand}(cpu, mem);\n"
+
+    if op == "RTL":
+        return "    return;\n"
+
     raise TranspileError(f"unhandled opcode {op}")
 
 
@@ -520,12 +527,18 @@ def emit_routine(asm_path: Path, label: str, out_dir: Path) -> tuple[Path, Path]
     fn = f"smrpg_{label}"
 
     body_parts: list[str] = []
+    call_targets: set[str] = set()
     if skipped_reason is None:
         # Discover branch / jump targets so we know which labels are referenced.
         referenced: set[str] = set()
         for ins in insns:
             if ins.mode is AddrMode.LABEL:
                 referenced.add(ins.operand)
+
+        # Collect cross-routine call targets so we can forward-declare them.
+        for ins in insns:
+            if ins.opcode in ("JSR", "JSL") and ins.mode is AddrMode.LABEL:
+                call_targets.add(ins.operand)
 
         # Build body: emit C-label for any instruction index that's a known
         # target, then the instruction itself.
@@ -537,7 +550,7 @@ def emit_routine(asm_path: Path, label: str, out_dir: Path) -> tuple[Path, Path]
 
         # Any referenced label that isn't internal (e.g. forward jump to an
         # external symbol) -- stub it after the body so the C still compiles.
-        external = referenced - set(internal_labels)
+        external = referenced - set(internal_labels) - call_targets
         for t in sorted(external):
             body_parts.append(f"L_{t}:\n    return; /* M1a stub: external target */\n")
     else:
@@ -556,7 +569,9 @@ def emit_routine(asm_path: Path, label: str, out_dir: Path) -> tuple[Path, Path]
         '#include "cpu/cpu816_widths.h"\n'
         "\n"
         f"void {fn}(cpu816_t *cpu, uint8_t *mem);\n"
-        "void smrpg_first_generated_function(cpu816_t *cpu);\n"
+        + "".join(f"void smrpg_{t}(cpu816_t *cpu, uint8_t *mem);\n"
+                  for t in sorted(call_targets))
+        + "void smrpg_first_generated_function(cpu816_t *cpu);\n"
         "\n"
         "#endif /* SMRPG_GENERATED_H */\n"
     )

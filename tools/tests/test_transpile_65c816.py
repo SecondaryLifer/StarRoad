@@ -356,3 +356,53 @@ def test_emit_routine_without_directives_emits_stub(tmp_path, capsys):
     assert "smrpg_ENTRY" in c_text
     captured = capsys.readouterr()
     assert "ENTRY" in (captured.err + captured.out)
+
+
+def test_emit_jsr_emits_function_call(tmp_path):
+    c = _emit(tmp_path, """
+        ENTRY:
+            .A8
+            .X8
+            JSR.w SOMEROUTINE
+            RTS
+    """)
+    assert "smrpg_SOMEROUTINE(cpu, mem);" in c
+
+
+def test_emit_jsl_emits_function_call(tmp_path):
+    c = _emit(tmp_path, """
+        ENTRY:
+            .A8
+            .X8
+            JSL.l FARROUTINE
+            RTS
+    """)
+    assert "smrpg_FARROUTINE(cpu, mem);" in c
+
+
+def test_emit_rtl_emits_return(tmp_path):
+    c = _emit(tmp_path, """
+        ENTRY:
+            .A8
+            .X8
+            RTL
+    """)
+    assert "return;" in c
+
+
+def test_emit_jsr_forward_declares_target_in_header(tmp_path):
+    src = tmp_path / "t.asm"
+    src.write_text(textwrap.dedent("""
+        ENTRY:
+            .A8
+            .X8
+            JSR.w OTHER1
+            JSL.l OTHER2
+            RTS
+    """).lstrip())
+    out = tmp_path / "out"
+    out.mkdir()
+    c_path, h_path = emit_routine(src, "ENTRY", out)
+    h_text = h_path.read_text()
+    assert "void smrpg_OTHER1(cpu816_t *cpu, uint8_t *mem);" in h_text
+    assert "void smrpg_OTHER2(cpu816_t *cpu, uint8_t *mem);" in h_text
