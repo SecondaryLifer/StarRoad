@@ -136,6 +136,55 @@ def _run_transpiled(asm_path: Path, entry: str, tmp_path: Path,
         """).lstrip(),
         {},
     ),
+    # M1b: stack round-trip.
+    (
+        textwrap.dedent("""
+            ENTRY:
+                LDA.b #$AB
+                PHA
+                LDA.b #$00
+                PLA
+                STA.w $2000
+                RTS
+        """).lstrip(),
+        {},
+    ),
+    # M1b: ADC produces signed overflow (V flag) -- spot-checks carry math.
+    (
+        textwrap.dedent("""
+            ENTRY:
+                LDA.b #$50
+                ADC.b #$50
+                STA.b $20
+                RTS
+        """).lstrip(),
+        {},
+    ),
+    # M1b: AND + ORA in sequence; verifies bit-twiddling parity.
+    (
+        textwrap.dedent("""
+            ENTRY:
+                LDA.b #$F0
+                AND.b #$3F
+                ORA.b #$01
+                STA.w $4000
+                RTS
+        """).lstrip(),
+        {},
+    ),
+    # Real M1b routine: CODE_C08370 from Routine_Macros_SMRPG.asm.
+    # Reads $2301 (a SNES IO register region) and masks to the low nibble.
+    # Pre-seeded with a deterministic value so both the ref and the
+    # transpiled C see the same memory and produce the same A / Z / N.
+    (
+        textwrap.dedent("""
+            ENTRY:
+                LDA.w $2301
+                AND.b #$0F
+                RTS
+        """).lstrip(),
+        {0x2301: 0xA7},   # low nibble = 7 expected in A
+    ),
 ])
 def test_diff_transpiled_matches_reference(tmp_path: Path,
                                            asm: str, mem_init: dict[int, int]) -> None:
