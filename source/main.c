@@ -62,6 +62,53 @@ static uint8_t io_hvbjoy_read(smrpg_bus_t *bus, uint32_t addr) {
     return 0x80;
 }
 
+/* M2b: VRAM write tracking.
+ * SNES PPU VRAM is 64 KB (32 K words). Writes go through:
+ *   $2115 VRAMAddressIncrementMode — bit 7=incr-on-$2119, else $2118.
+ *                                    bits 0-1 = increment 1/32/128/128.
+ *   $2116/$2117 = address lo/hi (15-bit word address).
+ *   $2118 = data lo, $2119 = data hi.
+ * For M2b we just buffer everything; no rendering. Visibility: the
+ * splash shows total VRAM bytes written.
+ */
+static uint8_t  s_vram[0x10000];      /* 64 KB byte view */
+static uint16_t s_vram_word_addr = 0; /* 15-bit; we just mask before use */
+static uint8_t  s_vram_incr_mode = 0; /* contents of $2115 */
+static uint32_t s_vram_writes = 0;
+
+static const uint16_t VRAM_INCR_TABLE[4] = {1, 32, 128, 128};
+
+static void io_vram_addr_lo_write(smrpg_bus_t *bus, uint32_t addr, uint8_t v) {
+    (void)bus; (void)addr;
+    s_vram_word_addr = (s_vram_word_addr & 0xFF00) | v;
+}
+static void io_vram_addr_hi_write(smrpg_bus_t *bus, uint32_t addr, uint8_t v) {
+    (void)bus; (void)addr;
+    s_vram_word_addr = (s_vram_word_addr & 0x00FF) | ((uint16_t)v << 8);
+}
+static void io_vram_incr_write(smrpg_bus_t *bus, uint32_t addr, uint8_t v) {
+    (void)bus; (void)addr;
+    s_vram_incr_mode = v;
+}
+static void io_vram_data_lo_write(smrpg_bus_t *bus, uint32_t addr, uint8_t v) {
+    (void)bus; (void)addr;
+    uint32_t byte_addr = ((uint32_t)(s_vram_word_addr & 0x7FFF)) * 2;
+    s_vram[byte_addr] = v;
+    s_vram_writes++;
+    if (!(s_vram_incr_mode & 0x80)) {
+        s_vram_word_addr += VRAM_INCR_TABLE[s_vram_incr_mode & 0x03];
+    }
+}
+static void io_vram_data_hi_write(smrpg_bus_t *bus, uint32_t addr, uint8_t v) {
+    (void)bus; (void)addr;
+    uint32_t byte_addr = ((uint32_t)(s_vram_word_addr & 0x7FFF)) * 2 + 1;
+    s_vram[byte_addr] = v;
+    s_vram_writes++;
+    if (s_vram_incr_mode & 0x80) {
+        s_vram_word_addr += VRAM_INCR_TABLE[s_vram_incr_mode & 0x03];
+    }
+}
+
 static uint32_t slot_to_addr(int slot) {
     if (slot < 0x100)  return 0x2100 + slot;
     if (slot < 0x200)  return 0x2200 + (slot - 0x100);
@@ -75,6 +122,13 @@ static void install_io_handlers(smrpg_bus_t *bus) {
     /* M2a: vblank-poll stubs. Slot indices: $4210 -> 0x210, $4212 -> 0x212. */
     bus->io_read[0x210] = io_rdnmi_read;
     bus->io_read[0x212] = io_hvbjoy_read;
+    /* M2b: VRAM write tracking. Slot indices: $2115 -> 0x015, $2116 -> 0x016,
+     * $2117 -> 0x017, $2118 -> 0x018, $2119 -> 0x019. */
+    bus->io_write[0x015] = io_vram_incr_write;
+    bus->io_write[0x016] = io_vram_addr_lo_write;
+    bus->io_write[0x017] = io_vram_addr_hi_write;
+    bus->io_write[0x018] = io_vram_data_lo_write;
+    bus->io_write[0x019] = io_vram_data_hi_write;
 }
 
 static void splash_init(void) {
@@ -130,7 +184,8 @@ static void refresh_io_lines(void) {
         "Top IO writes (cumulative across runs):");
     C2D_TextOptimize(&s_splash_hint);
     snprintf(s_status_buf, sizeof s_status_buf,
-        "Boot runs: %d", s_boot_runs);
+        "Boot runs: %d  VRAM writes: %lu",
+        s_boot_runs, (unsigned long)s_vram_writes);
     C2D_TextParse(&s_splash_status, s_splash_buf, s_status_buf);
     C2D_TextOptimize(&s_splash_status);
     for (int j = 0; j < 6; j++) {
