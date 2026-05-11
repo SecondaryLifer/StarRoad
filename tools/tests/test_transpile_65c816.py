@@ -184,4 +184,6 @@ def test_emit_routine_with_and(tmp_path: Path) -> None:
     )
     c_path, _ = emit_routine(src, "ENTRY", tmp_path / "out")
     c_text = c_path.read_text()
-    assert "& 0x0F" in c_text
+    # AND emits "... & ((uint8_t)(0x0F))" (parens around the cast).
+    assert "0x0F" in c_text
+    assert " & ((uint8_t)" in c_text
