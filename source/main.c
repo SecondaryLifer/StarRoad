@@ -109,6 +109,33 @@ static void io_vram_data_hi_write(smrpg_bus_t *bus, uint32_t addr, uint8_t v) {
     }
 }
 
+/* M2c: CGRAM (palette) write tracking.
+ * SNES CGRAM is 512 bytes = 256 colors in BGR555 format.
+ *   $2121 CGRAMAddress — sets the byte address (auto-increment after each $2122 write).
+ *   $2122 CGRAMData — write low byte then high byte alternating; address only
+ *                     advances after the second write.
+ * The toggle latch (s_cgram_latch) tracks low/high half. SNES quirk: the
+ * address register $2121 is byte-granular but writes alternate halves.
+ */
+static uint8_t  s_cgram[512];
+static uint16_t s_cgram_addr = 0;
+static uint8_t  s_cgram_latch = 0;
+static uint32_t s_cgram_writes = 0;
+
+static void io_cgram_addr_write(smrpg_bus_t *bus, uint32_t addr, uint8_t v) {
+    (void)bus; (void)addr;
+    s_cgram_addr = ((uint16_t)v) * 2;   /* $2121 is colour-index, *2 = byte addr */
+    s_cgram_latch = 0;
+}
+static void io_cgram_data_write(smrpg_bus_t *bus, uint32_t addr, uint8_t v) {
+    (void)bus; (void)addr;
+    if (s_cgram_addr < sizeof s_cgram) {
+        s_cgram[s_cgram_addr] = v;
+        s_cgram_writes++;
+        s_cgram_addr++;
+    }
+}
+
 static uint32_t slot_to_addr(int slot) {
     if (slot < 0x100)  return 0x2100 + slot;
     if (slot < 0x200)  return 0x2200 + (slot - 0x100);
@@ -129,6 +156,9 @@ static void install_io_handlers(smrpg_bus_t *bus) {
     bus->io_write[0x017] = io_vram_addr_hi_write;
     bus->io_write[0x018] = io_vram_data_lo_write;
     bus->io_write[0x019] = io_vram_data_hi_write;
+    /* M2c: CGRAM (palette). $2121 -> 0x021, $2122 -> 0x022. */
+    bus->io_write[0x021] = io_cgram_addr_write;
+    bus->io_write[0x022] = io_cgram_data_write;
 }
 
 static void splash_init(void) {
@@ -184,8 +214,10 @@ static void refresh_io_lines(void) {
         "Top IO writes (cumulative across runs):");
     C2D_TextOptimize(&s_splash_hint);
     snprintf(s_status_buf, sizeof s_status_buf,
-        "Boot runs: %d  VRAM writes: %lu",
-        s_boot_runs, (unsigned long)s_vram_writes);
+        "Boots: %d  VRAM: %lu  CGRAM: %lu",
+        s_boot_runs,
+        (unsigned long)s_vram_writes,
+        (unsigned long)s_cgram_writes);
     C2D_TextParse(&s_splash_status, s_splash_buf, s_status_buf);
     C2D_TextOptimize(&s_splash_status);
     for (int j = 0; j < 6; j++) {
