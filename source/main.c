@@ -402,6 +402,45 @@ static void refresh_io_lines(void) {
     }
 }
 
+/* Convert SNES BGR555 (15-bit) to 3DS RGBA8888. */
+static u32 bgr555_to_rgba(uint16_t bgr) {
+    uint8_t r = (bgr & 0x1F) * 0xFF / 0x1F;
+    uint8_t g = ((bgr >> 5) & 0x1F) * 0xFF / 0x1F;
+    uint8_t b = ((bgr >> 10) & 0x1F) * 0xFF / 0x1F;
+    return C2D_Color32(r, g, b, 0xFF);
+}
+
+/* Draw the CGRAM palette as a 16x16 grid of colored squares (256 colors). */
+static void draw_cgram_swatch(C3D_RenderTarget *top, float ox, float oy, float cell) {
+    (void)top;
+    for (int i = 0; i < 256; i++) {
+        uint16_t bgr = (uint16_t)s_cgram[i * 2] | ((uint16_t)s_cgram[i * 2 + 1] << 8);
+        u32 rgba = bgr555_to_rgba(bgr);
+        int x = i & 0xF;
+        int y = i >> 4;
+        C2D_DrawRectSolid(ox + x * cell, oy + y * cell, 0.4f,
+                          cell - 1.0f, cell - 1.0f, rgba);
+    }
+}
+
+/* Draw a "heatmap" of the first 64 KB of VRAM as 64×64 cells where each
+ * cell's brightness comes from the average byte value of the 16 bytes
+ * it represents. Lets us visually see if anything got uploaded. */
+static void draw_vram_heatmap(C3D_RenderTarget *top, float ox, float oy, float cell) {
+    (void)top;
+    for (int y = 0; y < 64; y++) {
+        for (int x = 0; x < 64; x++) {
+            int base = (y * 64 + x) * 16;
+            uint32_t sum = 0;
+            for (int k = 0; k < 16; k++) sum += s_vram[base + k];
+            uint8_t v = (uint8_t)(sum / 16);
+            u32 rgba = C2D_Color32(v, v, v, 0xFF);
+            C2D_DrawRectSolid(ox + x * cell, oy + y * cell, 0.4f,
+                              cell, cell, rgba);
+        }
+    }
+}
+
 static void splash_draw(C3D_RenderTarget *top) {
     const u32 bg     = C2D_Color32(0x08, 0x08, 0x10, 0xFF);
     const u32 white  = C2D_Color32(0xFF, 0xFF, 0xFF, 0xFF);
@@ -411,19 +450,23 @@ static void splash_draw(C3D_RenderTarget *top) {
     C2D_TargetClear(top, bg);
     C2D_SceneBegin(top);
 
-    C2D_DrawText(&s_splash_title,  C2D_WithColor,  60.0f,  6.0f, 0.5f, 0.7f, 0.7f, white);
-    C2D_DrawText(&s_splash_sub,    C2D_WithColor,  10.0f, 32.0f, 0.5f, 0.40f, 0.40f, white);
-    C2D_DrawText(&s_splash_hint,   C2D_WithColor,  10.0f, 56.0f, 0.5f, 0.40f, 0.40f, dim);
-    /* Status gets a full-width row of its own; smaller scale + left-aligned
-     * so all the counters fit within 400 px. */
-    C2D_DrawText(&s_splash_status, C2D_WithColor,  10.0f, 80.0f, 0.5f, 0.40f, 0.40f, accent);
+    C2D_DrawText(&s_splash_title,  C2D_WithColor,   8.0f,  4.0f, 0.5f, 0.55f, 0.55f, white);
+    C2D_DrawText(&s_splash_status, C2D_WithColor,   8.0f, 28.0f, 0.5f, 0.34f, 0.34f, accent);
+    C2D_DrawText(&s_splash_sub,    C2D_WithColor,   8.0f, 48.0f, 0.5f, 0.34f, 0.34f, dim);
 
-    float y = 110.0f;
+    /* CGRAM swatch: 16x16 grid of 6px squares = 96px wide, on the left. */
+    draw_cgram_swatch(top, 8.0f, 70.0f, 6.0f);
+
+    /* VRAM heatmap: 64x64 cells of 2px each = 128px square, on the right. */
+    draw_vram_heatmap(top, 120.0f, 70.0f, 2.0f);
+
+    /* IO list to the right of the heatmap. */
+    float y = 70.0f;
     for (int j = 0; j < 6; j++) {
         if (s_io_bufs[j][0]) {
             C2D_DrawText(&s_splash_io[j], C2D_WithColor,
-                20.0f, y, 0.5f, 0.45f, 0.45f, white);
-            y += 20.0f;
+                256.0f, y, 0.5f, 0.36f, 0.36f, white);
+            y += 16.0f;
         }
     }
 }
