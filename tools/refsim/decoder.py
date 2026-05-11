@@ -18,61 +18,70 @@ class DecodeError(RuntimeError):
     pass
 
 
-# --- M1h: hardware-register symbol table ---------------------------------
-def _load_register_symbols() -> dict[str, int]:
-    """Parse !REGISTER_* equates from the disassembly into a symbol table.
+# --- M1h/M1i: symbol table -----------------------------------------------
+def _load_symbols() -> dict[str, int]:
+    """Parse !-prefixed equates from the disassembly into a symbol table.
 
-    Looks at SNES.asm and SA1.asm under
-    third_party/disassembly/Global/HardwareRegisters/. Format per line:
-        !REGISTER_Name = $00XXXX
-    Returns dict mapping name (without the leading '!') to int.
-    Returns empty dict if the disassembly submodule isn't present.
+    Scans the hardware-register files plus the project-wide symbol files.
+    Returns dict mapping name (without the leading '!') to int. Returns
+    empty dict if the disassembly submodule isn't present.
+
+    Only matches the `$hex` form. Equates that resolve to other equates,
+    expressions, or decimal numbers are intentionally skipped -- those would
+    need a full assembler-equivalent symbol resolver. The transpiler
+    doesn't need them for current scope; unresolved !XXX names will fail
+    to parse, which is the desired "loud failure" behavior for unsupported
+    symbols.
     """
     repo_root = Path(__file__).resolve().parents[2]
-    hw_dir = repo_root / "third_party" / "disassembly" / "Global" / "HardwareRegisters"
     table: dict[str, int] = {}
-    if not hw_dir.is_dir():
-        return table
-    eq_re = re.compile(r"^!(REGISTER_\w+)\s*=\s*\$([0-9A-Fa-f]+)\s*$")
-    for asm in ("SNES.asm", "SA1.asm"):
-        p = hw_dir / asm
+    eq_re = re.compile(r"^!(\w+)\s*=\s*\$([0-9A-Fa-f]+)\s*$")
+    candidates = [
+        repo_root / "third_party" / "disassembly" / "Global" / "HardwareRegisters" / "SNES.asm",
+        repo_root / "third_party" / "disassembly" / "Global" / "HardwareRegisters" / "SA1.asm",
+        repo_root / "third_party" / "disassembly" / "Global" / "Global_Definitions.asm",
+        repo_root / "third_party" / "disassembly" / "SMRPG" / "Misc_Defines_SMRPG.asm",
+    ]
+    for p in candidates:
         if not p.is_file():
             continue
         for raw in p.read_text(encoding="utf-8", errors="replace").splitlines():
             line = raw.split(";", 1)[0].strip()
             m = eq_re.match(line)
             if m:
-                table[m.group(1)] = int(m.group(2), 16)
+                # Don't let later files clobber earlier ones for the same name.
+                table.setdefault(m.group(1), int(m.group(2), 16))
     return table
 
 
 # Populated lazily on first use to avoid import-time cost in test harnesses
 # that construct fake routines without touching the disassembly.
-_REGISTER_SYMBOLS: dict[str, int] | None = None
+_SYMBOLS: dict[str, int] | None = None
 
 
-def _get_register_symbols() -> dict[str, int]:
-    global _REGISTER_SYMBOLS
-    if _REGISTER_SYMBOLS is None:
-        _REGISTER_SYMBOLS = _load_register_symbols()
-    return _REGISTER_SYMBOLS
+def _get_symbols() -> dict[str, int]:
+    global _SYMBOLS
+    if _SYMBOLS is None:
+        _SYMBOLS = _load_symbols()
+    return _SYMBOLS
 
 
 def _substitute_register_symbols(line: str) -> str:
-    """Replace !REGISTER_xxxxx with its equated $hex value, if known.
+    """Replace any !SymbolName with its equated $hex value, if known.
 
     Truncates to the low 16 bits so that ``STA.w !REGISTER_X`` becomes
     ``STA.w $XXXX``; the data-bank register supplies the bank at runtime.
+    Unknown !-names are left alone -- they'll fail later in _parse_insn.
     """
-    syms = _get_register_symbols()
-    if not syms or "!REGISTER_" not in line:
+    syms = _get_symbols()
+    if not syms or "!" not in line:
         return line
     def repl(m):
         name = m.group(1)
         if name in syms:
             return f"${syms[name] & 0xFFFF:04X}"
-        return m.group(0)   # leave unknown !REGISTER_ alone
-    return re.sub(r"!(REGISTER_\w+)", repl, line)
+        return m.group(0)   # leave unknown !Name alone
+    return re.sub(r"!(\w+)", repl, line)
 
 
 class AddrMode(enum.Enum):
@@ -149,6 +158,17 @@ _SUPPORTED = {
 _BRANCHES = {"BNE", "BEQ", "BRA", "JMP", "BCC", "BCS", "BPL", "BMI",
              "JSR", "JSL", "BVC", "BVS", "PER",
              "JML", "BRL"}   # M1g
+
+# M1i: Opcodes that unconditionally end the current routine's instruction
+# stream. After one of these, the disassembly typically emits data
+# (`db`/`dw`/`dl`) or starts a new `CODE_*:` label. JMP/BRA/JML/BRL are
+# excluded because they may branch BACKWARD within the same routine
+# (loops); data tolerance below handles the post-jump case.
+_ROUTINE_TERMINATORS = {"RTS", "RTL", "RTI"}
+
+# M1i: data directives that mark the silent end of a routine's instruction
+# stream once we've seen at least one instruction.
+_DATA_LINE_RE = re.compile(r"^\s+d[bwlx]\s+", re.IGNORECASE)
 _IMPLIED_OPS = {
     "RTS", "INC", "DEC",
     "PHA", "PLA", "PHP", "PLP",
@@ -232,6 +252,11 @@ def _decode_with_labels(
             continue
         if not in_routine:
             continue
+        # M1i: data directive after we've started seeing instructions —
+        # treat as silent end of routine (disassembly intermixes data and
+        # code; routines often end with `db` tables after the last insn).
+        if seen_first_insn and _DATA_LINE_RE.match(line):
+            break
         d = _DIRECTIVE_RE.match(line)
         if d:
             if seen_first_insn:
@@ -252,7 +277,7 @@ def _decode_with_labels(
             raise DecodeError(f"could not parse: {line!r}")
         insns.append(insn)
         seen_first_insn = True
-        if insn.opcode == "RTS":
+        if insn.opcode in _ROUTINE_TERMINATORS:
             break
     if not saw_any:
         raise DecodeError(f"label {start_label!r} not found")

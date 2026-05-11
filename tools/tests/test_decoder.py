@@ -517,3 +517,83 @@ def test_decoder_accepts_jmp_abs_indirect_x_label(tmp_path):
     assert insns[0].opcode == "JMP"
     assert insns[0].mode is AddrMode.ABS_IND_X
     assert insns[0].operand == 0   # placeholder
+
+
+# --- M1i: routine terminators + data-line tolerance + broader symbols -----
+
+def test_decoder_stops_on_rtl(tmp_path):
+    src = _write(tmp_path, """
+        ENTRY:
+            .A8
+            .X8
+            LDA.b #$01
+            RTL
+            db $00, $00, $00
+    """)
+    insns, _, _ = decode_routine_with_labels(src, "ENTRY")
+    assert len(insns) == 2
+    assert insns[-1].opcode == "RTL"
+
+
+def test_decoder_stops_on_rti(tmp_path):
+    src = _write(tmp_path, """
+        ENTRY:
+            .A8
+            .X8
+            LDA.b #$01
+            RTI
+            db $FF
+    """)
+    insns, _, _ = decode_routine_with_labels(src, "ENTRY")
+    assert insns[-1].opcode == "RTI"
+
+
+def test_decoder_tolerates_db_after_jml(tmp_path):
+    """Routine ending with JML.l followed by data should decode cleanly."""
+    src = _write(tmp_path, """
+        ENTRY:
+            .A8
+            .X8
+            JML.l SOMEWHERE
+            db $00, $00, $00
+    """)
+    insns, _, _ = decode_routine_with_labels(src, "ENTRY")
+    assert len(insns) == 1
+    assert insns[0].opcode == "JML"
+
+
+def test_decoder_tolerates_dw_data_line(tmp_path):
+    src = _write(tmp_path, """
+        ENTRY:
+            .A8
+            .X8
+            JMP.w SOMEWHERE
+            dw $1234, $5678
+    """)
+    insns, _, _ = decode_routine_with_labels(src, "ENTRY")
+    assert len(insns) == 1
+
+
+def test_decoder_resolves_non_register_symbol_via_monkeypatch(tmp_path, monkeypatch):
+    """Verify the broader symbol substitution works for any !Name, not just !REGISTER_*."""
+    from tools.refsim import decoder
+    monkeypatch.setattr(decoder, "_SYMBOLS", {"PPUStatusFlag2_ConsoleRegion": 0x42})
+    src = _write(tmp_path, """
+        ENTRY:
+            .A8
+            .X8
+            BIT.b #!PPUStatusFlag2_ConsoleRegion
+            RTS
+    """)
+    insns, _, _ = decode_routine_with_labels(src, "ENTRY")
+    assert insns[0].opcode == "BIT"
+    assert insns[0].mode is AddrMode.IMM
+    assert insns[0].operand == 0x42
+
+
+def test_decoder_loads_global_definitions_symbols():
+    """Sanity check: the broader symbol loader pulls in non-REGISTER_ entries."""
+    from tools.refsim.decoder import _get_symbols
+    syms = _get_symbols()
+    # Should have grown well beyond the 187 hardware-register entries from M1h.
+    assert len(syms) > 300

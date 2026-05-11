@@ -107,8 +107,12 @@ def analyze(insns: list[Instruction],
             # needed here — unlike the REP/SEP and plain straight-line arms
             # below, where missing the check would silently mask conflicts.
             if op in _COND_BRANCHES:
-                target = labels[ins.operand]
-                worklist.append((target, (a, x)))
+                # M1i: external branch targets (resolved via the transpiler's
+                # forward-declared call-target convention or simply unresolved)
+                # are not in the per-routine labels dict; treat as out-of-routine
+                # — the branch effectively leaves this routine, no edge to enqueue.
+                if ins.operand in labels:
+                    worklist.append((labels[ins.operand], (a, x)))
                 idx += 1
                 continue
 
@@ -116,9 +120,10 @@ def analyze(insns: list[Instruction],
                 if op in ("JMP", "BRA", "JML", "BRL"):
                     # M1h: JMP (addr,x) doesn't have a static label target;
                     # treat as plain block-terminator (no edge to enqueue).
-                    if ins.mode is AddrMode.LABEL:
-                        target = labels[ins.operand]
-                        worklist.append((target, (a, x)))
+                    # M1i: external label targets (not in this routine's labels
+                    # dict) are also fine — the jump leaves this routine.
+                    if ins.mode is AddrMode.LABEL and ins.operand in labels:
+                        worklist.append((labels[ins.operand], (a, x)))
                 # End of block.
                 break
 
