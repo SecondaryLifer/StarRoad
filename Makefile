@@ -26,8 +26,13 @@ ROMFS_DIR := $(TOPDIR)/romfs
 GENDIR    := $(TOPDIR)/source/game/generated
 DISASM    := $(TOPDIR)/third_party/disassembly
 
-# Hardcoded M0 transpile target: SMRPG SPC700 sound-driver entry point.
-TRANSPILE_ASM := $(DISASM)/SMRPG/SPC700/Engine.asm
+# M1m bulk-transpile target: BFS the call graph from the SMRPG reset
+# vector through the main 65c816 disassembly file. This emits all ~2,500
+# routines reachable from boot into one big smrpg_generated.c so the 3DS
+# build's `smrpg_first_generated_function` actually executes translated
+# boot code instead of the M0 no-op stub.
+TRANSPILE_ASM        := $(DISASM)/SMRPG/Routine_Macros_SMRPG.asm
+TRANSPILE_ENTRY      := CODE_C07F90
 
 #---------------------------------------------------------------------------------
 # CIA pipeline (host)
@@ -73,10 +78,13 @@ transpile:
 	    echo "error: $(TRANSPILE_ASM) not found. Run 'git submodule update --init'." 1>&2; \
 	    exit 1; \
 	fi
-	@echo "[transpile] $(TRANSPILE_ASM) -> $(GENDIR)"
-	@$(PYTHON) -m tools.transpile_65c816 --asm $(TRANSPILE_ASM) --out-dir $(GENDIR)
+	@echo "[transpile] bulk: $(TRANSPILE_ENTRY) from $(TRANSPILE_ASM) -> $(GENDIR)"
+	@$(PYTHON) -m tools.transpile_65c816 \
+	    --asm $(TRANSPILE_ASM) \
+	    --bulk $(TRANSPILE_ENTRY) \
+	    --out-dir $(GENDIR)
 
-xcompile:
+xcompile: transpile
 	@echo "[xcompile] $(if $(HAS_DEVKIT),host devkitPro,Docker $(DEVKIT_IMAGE))"
 	@$(DEVKIT_INVOKE)
 
