@@ -1,0 +1,8 @@
+# Tell clangd about the project's include path so editor diagnostics
+# match the actual build (Makefile uses `-I include` and the diff
+# harness adds `-I tools/diff_harness`).
+CompileFlags:
+  Add:
+    - "-Iinclude"
+    - "-Itools/diff_harness"
+    - "-std=c11"
