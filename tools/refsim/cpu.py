@@ -150,17 +150,27 @@ def _write_a(cpu: "CpuState", value: int, width: int) -> None:
 def _write_xr(cpu: "CpuState", value: int, width: int, *, target: str) -> None:
     val = value & ((1 << width) - 1)
     if width == 8:
-        if target == "x": cpu.x = (cpu.x & 0xFF00) | val
-        else:             cpu.y = (cpu.y & 0xFF00) | val
+        if target == "x":
+            cpu.x = (cpu.x & 0xFF00) | val
+        else:
+            cpu.y = (cpu.y & 0xFF00) | val
     else:
-        if target == "x": cpu.x = val
-        else:             cpu.y = val
+        if target == "x":
+            cpu.x = val
+        else:
+            cpu.y = val
 
 
 def _write_mem(mem: Memory, addr: int, value: int, width: int) -> None:
     mem.write8(addr, value & 0xFF)
     if width == 16:
         mem.write8(addr + 1, (value >> 8) & 0xFF)
+
+
+def _read_mem(mem: Memory, addr: int, width: int) -> int:
+    if width == 8:
+        return mem.read8(addr)
+    return mem.read8(addr) | (mem.read8(addr + 1) << 8)
 
 
 def _adc(cpu: "CpuState", operand: int, width: int) -> None:
@@ -222,7 +232,7 @@ def execute(insn: Instruction, cpu: "CpuState", mem: Memory,
             cpu.set_zn(v, w)
         else:
             ea = _effective_addr(insn, cpu)
-            cur = mem.read8(ea) if w == 8 else (mem.read8(ea) | (mem.read8(ea + 1) << 8))
+            cur = _read_mem(mem, ea, w)
             mask = (1 << w) - 1
             v = (cur + 1) & mask
             _write_mem(mem, ea, v, w)
@@ -238,7 +248,7 @@ def execute(insn: Instruction, cpu: "CpuState", mem: Memory,
             cpu.set_zn(v, w)
         else:
             ea = _effective_addr(insn, cpu)
-            cur = mem.read8(ea) if w == 8 else (mem.read8(ea) | (mem.read8(ea + 1) << 8))
+            cur = _read_mem(mem, ea, w)
             mask = (1 << w) - 1
             v = (cur - 1) & mask
             _write_mem(mem, ea, v, w)
@@ -353,7 +363,7 @@ def execute(insn: Instruction, cpu: "CpuState", mem: Memory,
             cpu.set_zn(r, w)
         else:
             ea = _effective_addr(insn, cpu)
-            v = mem.read8(ea) if w == 8 else (mem.read8(ea) | (mem.read8(ea + 1) << 8))
+            v = _read_mem(mem, ea, w)
             r = (v << 1) & mask
             cpu._set_flag(FLAG_C, bool(v & sign))
             _write_mem(mem, ea, r, w)
@@ -371,7 +381,7 @@ def execute(insn: Instruction, cpu: "CpuState", mem: Memory,
             cpu.set_zn(r, w)
         else:
             ea = _effective_addr(insn, cpu)
-            v = mem.read8(ea) if w == 8 else (mem.read8(ea) | (mem.read8(ea + 1) << 8))
+            v = _read_mem(mem, ea, w)
             r = v >> 1
             cpu._set_flag(FLAG_C, bool(v & 0x01))
             _write_mem(mem, ea, r, w)

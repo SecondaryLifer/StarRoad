@@ -687,3 +687,27 @@ def test_refsim_indexed_dpx_with_16bit_x():
     mem.write8(0x0103, 0x00)
     _exec_one(ins, cpu, mem)
     assert cpu.a == 0x0042
+
+
+def test_refsim_ldx_imm_16bit_via_tag():
+    cpu = _make_a16_x16()
+    ins = _tag(Instruction("LDX", AddrMode.IMM, 0x1234), x=16)
+    _exec_one(ins, cpu)
+    assert cpu.x == 0x1234
+
+
+def test_refsim_stx_dp_16bit_writes_two_bytes():
+    cpu = _make_a16_x16(); cpu.x = 0xBEEF
+    mem = Memory()
+    ins = _tag(Instruction("STX", AddrMode.DP, 0x20), x=16)
+    _exec_one(ins, cpu, mem)
+    assert mem.read8(0x20) == 0xEF
+    assert mem.read8(0x21) == 0xBE
+
+
+def test_refsim_cpx_imm_16bit():
+    cpu = _make_a16_x16(); cpu.x = 0x1234
+    ins = _tag(Instruction("CPX", AddrMode.IMM, 0x1234), x=16)
+    _exec_one(ins, cpu)
+    assert cpu.flag_z is True and cpu.flag_c is True
+    assert cpu.x == 0x1234   # CPX does not modify X
