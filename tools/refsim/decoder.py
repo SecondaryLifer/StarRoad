@@ -55,20 +55,43 @@ _INSN_RE  = re.compile(
 def decode_routine(path: Path, start_label: str) -> list[Instruction]:
     """Decode the instruction body of *start_label* in *path*.
 
-    Stops at the next label OR at the first terminating RTS, whichever
-    comes first (M1a routines are short).
+    Convenience wrapper that returns just the instruction list. Use
+    `decode_routine_with_labels` if you also need the in-routine label
+    index (branch / jump targets).
+    """
+    insns, _ = decode_routine_with_labels(path, start_label)
+    return insns
+
+
+def decode_routine_with_labels(
+    path: Path, start_label: str
+) -> tuple[list[Instruction], dict[str, int]]:
+    """Decode *start_label* in *path* and return (insns, label_index).
+
+    Routine ends at the terminating RTS (M1a routines are RTS-terminated
+    and short). Internal labels (branch / jump targets within the routine)
+    are recorded in the returned dict as instruction indices.
     """
     if not path.is_file():
         raise DecodeError(f"asm source not found: {path}")
     lines = path.read_text(encoding="utf-8", errors="replace").splitlines()
-    return list(_decode_lines(lines, start_label))
+    return _decode_with_labels(lines, start_label)
 
 
 def _decode_lines(lines: Iterable[str], start_label: str) -> Iterator[Instruction]:
+    """Backwards-compatible iterator API -- yields instructions only."""
+    insns, _ = _decode_with_labels(lines, start_label)
+    yield from insns
+
+
+def _decode_with_labels(
+    lines: Iterable[str], start_label: str
+) -> tuple[list[Instruction], dict[str, int]]:
     in_routine = False
     saw_any = False
+    insns: list[Instruction] = []
+    labels: dict[str, int] = {}
     for raw in lines:
-        # Strip line comments (everything after a ';').
         line = raw.split(";", 1)[0].rstrip()
         if not line.strip():
             continue
@@ -80,18 +103,21 @@ def _decode_lines(lines: Iterable[str], start_label: str) -> Iterator[Instructio
                 saw_any = True
                 continue
             if in_routine:
-                return  # hit next label -- routine ends
+                # Internal label -- record its position and keep going.
+                labels[name] = len(insns)
+                continue
             continue
         if not in_routine:
             continue
         insn = _parse_insn(line)
         if insn is None:
             raise DecodeError(f"could not parse: {line!r}")
-        yield insn
+        insns.append(insn)
         if insn.opcode == "RTS":
-            return
+            break
     if not saw_any:
         raise DecodeError(f"label {start_label!r} not found")
+    return insns, labels
 
 
 def _parse_insn(line: str) -> Instruction | None:

@@ -91,3 +91,50 @@ def test_emit_stub_rejects_invalid_label_name(tmp_path: Path) -> None:
     out_dir.mkdir()
     with pytest.raises(TranspileError):
         emit_stub(bad, out_dir)
+
+
+def test_emit_routine_lda_sta_rts(tmp_path: Path) -> None:
+    from tools.transpile_65c816 import emit_routine
+
+    src = tmp_path / "r.asm"
+    src.write_text(
+        "ENTRY:\n"
+        "    LDA.b #$05\n"
+        "    STA.w $3000\n"
+        "    RTS\n"
+    )
+    out_dir = tmp_path / "out"
+    out_dir.mkdir()
+    c_path, h_path = emit_routine(src, "ENTRY", out_dir)
+
+    c_text = c_path.read_text()
+    h_text = h_path.read_text()
+
+    assert "void smrpg_ENTRY(cpu816_t *cpu, uint8_t *mem)" in c_text
+    assert "cpu->a = (cpu->a & 0xFF00) | (0x05);" in c_text
+    assert "mem[" in c_text   # STA absolute uses mem[...]
+    assert "return;" in c_text       # RTS
+
+    assert "void smrpg_ENTRY(cpu816_t *cpu, uint8_t *mem);" in h_text
+
+
+def test_emit_routine_branch_uses_goto(tmp_path: Path) -> None:
+    from tools.transpile_65c816 import emit_routine
+
+    src = tmp_path / "r.asm"
+    src.write_text(
+        "ENTRY:\n"
+        "    LDA.b #$00\n"
+        "    BEQ.b SKIP\n"
+        "    LDA.b #$FF\n"
+        "SKIP:\n"
+        "    RTS\n"
+    )
+    out_dir = tmp_path / "out"
+    out_dir.mkdir()
+    c_path, _ = emit_routine(src, "ENTRY", out_dir)
+    c_text = c_path.read_text()
+
+    # Branch becomes "if (cpu->p & FLAG_Z) goto L_SKIP;" and SKIP gets a label.
+    assert "goto L_SKIP" in c_text
+    assert "L_SKIP:" in c_text
