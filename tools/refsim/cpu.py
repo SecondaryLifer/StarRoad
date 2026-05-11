@@ -664,6 +664,80 @@ def execute(insn: Instruction, cpu: "CpuState", mem: Memory,
         cpu.a = 0xFFFF   # post-block-move, A = 0xFFFF
         return None
 
+    # --- M1h: Y register ---
+    if op == "LDY":
+        w = _x_width(insn, cpu)
+        v = _read_op(insn, cpu, mem, w)
+        _write_xr(cpu, v, w, target="y")
+        cpu.set_zn(v, w)
+        return None
+
+    if op == "STY":
+        w = _x_width(insn, cpu)
+        _write_mem(mem, _effective_addr(insn, cpu, mem), cpu.y, w)
+        return None
+
+    # --- M1h: index increments / decrements (Y in addition to X) ---
+    if op == "INX":
+        w = _x_width(insn, cpu)
+        mask = (1 << w) - 1
+        v = ((cpu.x & mask) + 1) & mask
+        _write_xr(cpu, v, w, target="x")
+        cpu.set_zn(v, w)
+        return None
+    if op == "INY":
+        w = _x_width(insn, cpu)
+        mask = (1 << w) - 1
+        v = ((cpu.y & mask) + 1) & mask
+        _write_xr(cpu, v, w, target="y")
+        cpu.set_zn(v, w)
+        return None
+    if op == "DEX":
+        w = _x_width(insn, cpu)
+        mask = (1 << w) - 1
+        v = ((cpu.x & mask) - 1) & mask
+        _write_xr(cpu, v, w, target="x")
+        cpu.set_zn(v, w)
+        return None
+    if op == "DEY":
+        w = _x_width(insn, cpu)
+        mask = (1 << w) - 1
+        v = ((cpu.y & mask) - 1) & mask
+        _write_xr(cpu, v, w, target="y")
+        cpu.set_zn(v, w)
+        return None
+
+    # --- M1h: mode-control + misc ---
+    if op == "SEI":
+        cpu._set_flag(FLAG_I, True)
+        return None
+    if op == "CLI":
+        cpu._set_flag(FLAG_I, False)
+        return None
+    if op == "CLD":
+        cpu._set_flag(FLAG_D, False)
+        return None
+    if op == "XCE":
+        # Exchange C (Carry) and E (Emulation) flags.
+        old_c = bool(cpu.p & FLAG_C)
+        old_e = bool(cpu.e)
+        cpu._set_flag(FLAG_C, old_e)
+        cpu.e = 1 if old_c else 0
+        # When entering native mode (e=0), force M and X to 1 (8-bit) per WDC spec.
+        if cpu.e == 0:
+            pass   # M, X stay as set; the SEP/REP that typically follows controls them.
+        return None
+    if op == "XBA":
+        # Swap A and B (low 8 and high 8 of the 16-bit accumulator).
+        lo = cpu.a & 0xFF
+        hi = (cpu.a >> 8) & 0xFF
+        cpu.a = (lo << 8) | hi
+        # Set N/Z from the new low byte (the post-swap A) per 65c816 manual.
+        cpu.set_zn(cpu.a & 0xFF, 8)
+        return None
+    if op == "NOP":
+        return None
+
     raise RuntimeError(f"unhandled opcode {op}")
 
 

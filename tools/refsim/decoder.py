@@ -80,6 +80,11 @@ _SUPPORTED = {
     # M1g: long jumps + block moves
     "JML", "BRL",
     "MVN", "MVP",
+    # M1h: Y register + index incs + mode control + misc
+    "LDY", "STY",
+    "INX", "INY", "DEX", "DEY",
+    "SEI", "CLD", "CLI", "XCE",
+    "XBA", "NOP",
 }
 
 _BRANCHES = {"BNE", "BEQ", "BRA", "JMP", "BCC", "BCS", "BPL", "BMI",
@@ -97,6 +102,9 @@ _IMPLIED_OPS = {
     "PHB", "PLB", "PHD", "PLD", "PHK",
     "PHX", "PLX", "PHY", "PLY",
     "RTI",
+    # M1h
+    "INX", "INY", "DEX", "DEY",
+    "SEI", "CLD", "CLI", "XCE", "XBA", "NOP",
 }
 
 _LABEL_RE = re.compile(r"^([A-Za-z_][A-Za-z0-9_]*)\s*:")

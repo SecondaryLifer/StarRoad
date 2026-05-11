@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import pytest
 
-from tools.refsim.cpu import CpuState, execute, FLAG_N, FLAG_V
+from tools.refsim.cpu import CpuState, execute, FLAG_N, FLAG_V, FLAG_I, FLAG_D, FLAG_C
 from tools.refsim.decoder import AddrMode, Instruction
 from tools.refsim.memory import Memory
 
@@ -1032,3 +1032,90 @@ def test_refsim_mvp_copies_backward():
     for i in range(4):
         assert mem.read8(0x0200 + i) == 0x10 + i
     assert cpu.a & 0xFFFF == 0xFFFF
+
+
+# --- M1h: Y register + INX/INY/DEX/DEY ---
+def test_refsim_ldy_imm():
+    cpu = _make_cpu()
+    _exec_one(Instruction("LDY", AddrMode.IMM, 0x42), cpu)
+    assert cpu.y & 0xFF == 0x42
+
+
+def test_refsim_sty_dp():
+    cpu = _make_cpu(); cpu.y = 0xAB
+    mem = Memory()
+    _exec_one(Instruction("STY", AddrMode.DP, 0x10), cpu, mem)
+    assert mem.read8(0x10) == 0xAB
+
+
+def test_refsim_inx_8bit_wraps():
+    cpu = _make_cpu(); cpu.x = 0xFF
+    _exec_one(Instruction("INX", AddrMode.IMPLIED, None), cpu)
+    assert cpu.x & 0xFF == 0x00
+    assert cpu.flag_z is True
+
+
+def test_refsim_iny_increments():
+    cpu = _make_cpu(); cpu.y = 0x10
+    _exec_one(Instruction("INY", AddrMode.IMPLIED, None), cpu)
+    assert cpu.y & 0xFF == 0x11
+
+
+def test_refsim_dex_decrements():
+    cpu = _make_cpu(); cpu.x = 0x01
+    _exec_one(Instruction("DEX", AddrMode.IMPLIED, None), cpu)
+    assert cpu.x & 0xFF == 0x00
+    assert cpu.flag_z is True
+
+
+def test_refsim_dey_decrements_with_underflow():
+    cpu = _make_cpu(); cpu.y = 0x00
+    _exec_one(Instruction("DEY", AddrMode.IMPLIED, None), cpu)
+    assert cpu.y & 0xFF == 0xFF
+    assert cpu.flag_n is True
+
+
+def test_refsim_ldy_16bit_via_tag():
+    cpu = _make_a16_x16()
+    ins = _tag(Instruction("LDY", AddrMode.IMM, 0x1234), x=16)
+    _exec_one(ins, cpu)
+    assert cpu.y == 0x1234
+
+
+# --- M1h: mode-control + misc ---
+def test_refsim_sei_sets_i_flag():
+    cpu = _make_cpu(p=0x00)
+    _exec_one(Instruction("SEI", AddrMode.IMPLIED, None), cpu)
+    assert cpu.p & FLAG_I != 0
+
+
+def test_refsim_cli_clears_i_flag():
+    cpu = _make_cpu(p=0x04)
+    _exec_one(Instruction("CLI", AddrMode.IMPLIED, None), cpu)
+    assert cpu.p & FLAG_I == 0
+
+
+def test_refsim_cld_clears_d_flag():
+    cpu = _make_cpu(p=0x08)
+    _exec_one(Instruction("CLD", AddrMode.IMPLIED, None), cpu)
+    assert cpu.p & FLAG_D == 0
+
+
+def test_refsim_xce_exchanges_c_and_e():
+    cpu = _make_cpu(); cpu.e = 1; cpu.p &= ~FLAG_C
+    # E=1, C=0 -> after XCE: C=1, E=0 (entering native mode)
+    _exec_one(Instruction("XCE", AddrMode.IMPLIED, None), cpu)
+    assert cpu.e == 0
+    assert cpu.flag_c is True
+
+
+def test_refsim_xba_swaps_low_and_high():
+    cpu = _make_cpu(); cpu.a = 0x1234
+    _exec_one(Instruction("XBA", AddrMode.IMPLIED, None), cpu)
+    assert cpu.a == 0x3412
+
+
+def test_refsim_nop_is_noop():
+    cpu = _make_cpu(); cpu.a = 0x42
+    _exec_one(Instruction("NOP", AddrMode.IMPLIED, None), cpu)
+    assert cpu.a == 0x42
