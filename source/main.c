@@ -67,7 +67,12 @@ static inline void fuse_tick(void) {
  * IO). Limit is generous: the boot reasonably entries ~50k functions before
  * settling into the main loop. */
 static uint32_t s_fn_entries = 0;
-#define BOOT_FUSE_FN_LIMIT 200000
+/* DIAGNOSTIC: tightened from 200k to 5 to verify the per-function fuse is
+ * actually being called from the bulk-emit. If we still see no FUSE state
+ * after pressing A, smrpg_fuse_tick() never runs — the boot crashes before
+ * any transpiled function entry, or the link isn't actually wiring the
+ * symbol. Will bump back up once we see fuse fire. */
+#define BOOT_FUSE_FN_LIMIT 5
 
 void smrpg_fuse_tick(void) {
     s_fn_entries++;
