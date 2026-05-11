@@ -46,6 +46,22 @@ static void io_log_write(smrpg_bus_t *bus, uint32_t addr, uint8_t v) {
     bus->ram[addr & (SMRPG_BUS_SIZE - 1)] = v;
 }
 
+/* M2a: NMI/vblank stubs.
+ * The boot path waits for vblank by polling $4210 (read-clear NMI flag,
+ * bit 7) and/or $4212 (HVBlank status, bit 7 = vblank). With no handler
+ * those reads return 0x00 from the RAM fallback, and the BPL loops never
+ * exit. Returning 0x80 always-pending lets each boot pass complete one
+ * iteration and return to the splash. Real frame timing comes later.
+ */
+static uint8_t io_rdnmi_read(smrpg_bus_t *bus, uint32_t addr) {
+    (void)bus; (void)addr;
+    return 0x80;
+}
+static uint8_t io_hvbjoy_read(smrpg_bus_t *bus, uint32_t addr) {
+    (void)bus; (void)addr;
+    return 0x80;
+}
+
 static uint32_t slot_to_addr(int slot) {
     if (slot < 0x100)  return 0x2100 + slot;
     if (slot < 0x200)  return 0x2200 + (slot - 0x100);
@@ -56,6 +72,9 @@ static void install_io_handlers(smrpg_bus_t *bus) {
     for (int i = 0; i < 0x400; i++) {
         bus->io_write[i] = io_log_write;
     }
+    /* M2a: vblank-poll stubs. Slot indices: $4210 -> 0x210, $4212 -> 0x212. */
+    bus->io_read[0x210] = io_rdnmi_read;
+    bus->io_read[0x212] = io_hvbjoy_read;
 }
 
 static void splash_init(void) {
