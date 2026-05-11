@@ -103,6 +103,8 @@ def test_emit_routine_lda_sta_rts(tmp_path: Path) -> None:
     src = tmp_path / "r.asm"
     src.write_text(
         "ENTRY:\n"
+        "    .A8\n"
+        "    .X8\n"
         "    LDA.b #$05\n"
         "    STA.w $3000\n"
         "    RTS\n"
@@ -128,6 +130,8 @@ def test_emit_routine_branch_uses_goto(tmp_path: Path) -> None:
     src = tmp_path / "r.asm"
     src.write_text(
         "ENTRY:\n"
+        "    .A8\n"
+        "    .X8\n"
         "    LDA.b #$00\n"
         "    BEQ.b SKIP\n"
         "    LDA.b #$FF\n"
@@ -149,6 +153,8 @@ def test_emit_routine_with_pha_pla(tmp_path: Path) -> None:
     src = tmp_path / "r.asm"
     src.write_text(
         "ENTRY:\n"
+        "    .A8\n"
+        "    .X8\n"
         "    LDA.b #$AB\n"
         "    PHA\n"
         "    LDA.b #$00\n"
@@ -167,6 +173,8 @@ def test_emit_routine_with_adc(tmp_path: Path) -> None:
     src = tmp_path / "r.asm"
     src.write_text(
         "ENTRY:\n"
+        "    .A8\n"
+        "    .X8\n"
         "    LDA.b #$05\n"
         "    ADC.b #$03\n"
         "    RTS\n"
@@ -182,6 +190,8 @@ def test_emit_routine_with_and(tmp_path: Path) -> None:
     src = tmp_path / "r.asm"
     src.write_text(
         "ENTRY:\n"
+        "    .A8\n"
+        "    .X8\n"
         "    LDA.b #$FF\n"
         "    AND.b #$0F\n"
         "    RTS\n"
@@ -198,6 +208,8 @@ def test_emit_routine_with_indexed_modes(tmp_path: Path) -> None:
     src = tmp_path / "r.asm"
     src.write_text(
         "ENTRY:\n"
+        "    .A8\n"
+        "    .X8\n"
         "    LDA.b $07,x\n"
         "    STA.w $3000,y\n"
         "    RTS\n"

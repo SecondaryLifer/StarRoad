@@ -90,6 +90,8 @@ def _run_transpiled(asm_path: Path, entry: str, tmp_path: Path,
     (
         textwrap.dedent("""
             ENTRY:
+                .A8
+                .X8
                 LDA.b #$05
                 STA.w $3000
                 LDX.b #$22
@@ -101,6 +103,8 @@ def _run_transpiled(asm_path: Path, entry: str, tmp_path: Path,
     (
         textwrap.dedent("""
             ENTRY:
+                .A8
+                .X8
                 LDA.b #$00
                 BEQ.b SKIP
                 LDA.b #$FF
@@ -113,6 +117,8 @@ def _run_transpiled(asm_path: Path, entry: str, tmp_path: Path,
     (
         textwrap.dedent("""
             ENTRY:
+                .A8
+                .X8
                 LDA.b #$03
                 INC
                 INC
@@ -128,6 +134,8 @@ def _run_transpiled(asm_path: Path, entry: str, tmp_path: Path,
     (
         textwrap.dedent("""
             ENTRY:
+                .A8
+                .X8
                 LDA.b #$CA
                 STA.w $3022
                 LDA.b #$04
@@ -140,6 +148,8 @@ def _run_transpiled(asm_path: Path, entry: str, tmp_path: Path,
     (
         textwrap.dedent("""
             ENTRY:
+                .A8
+                .X8
                 LDA.b #$AB
                 PHA
                 LDA.b #$00
@@ -153,6 +163,8 @@ def _run_transpiled(asm_path: Path, entry: str, tmp_path: Path,
     (
         textwrap.dedent("""
             ENTRY:
+                .A8
+                .X8
                 LDA.b #$50
                 ADC.b #$50
                 STA.b $20
@@ -164,6 +176,8 @@ def _run_transpiled(asm_path: Path, entry: str, tmp_path: Path,
     (
         textwrap.dedent("""
             ENTRY:
+                .A8
+                .X8
                 LDA.b #$F0
                 AND.b #$3F
                 ORA.b #$01
@@ -179,6 +193,8 @@ def _run_transpiled(asm_path: Path, entry: str, tmp_path: Path,
     (
         textwrap.dedent("""
             ENTRY:
+                .A8
+                .X8
                 LDA.w $2301
                 AND.b #$0F
                 RTS
@@ -189,6 +205,8 @@ def _run_transpiled(asm_path: Path, entry: str, tmp_path: Path,
     (
         textwrap.dedent("""
             ENTRY:
+                .A8
+                .X8
                 LDX.b #$03
                 LDA.b $10,x
                 STA.b $20,x
@@ -200,6 +218,8 @@ def _run_transpiled(asm_path: Path, entry: str, tmp_path: Path,
     (
         textwrap.dedent("""
             ENTRY:
+                .A8
+                .X8
                 LDX.b #$04
                 LDA.w $2000,x
                 STA.b $30
@@ -213,6 +233,8 @@ def _run_transpiled(asm_path: Path, entry: str, tmp_path: Path,
     (
         textwrap.dedent("""
             ENTRY:
+                .A8
+                .X8
                 LDX.b #$02
                 LDA.b $07,x
                 ORA.b #$10
