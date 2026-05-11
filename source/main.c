@@ -98,6 +98,11 @@ static uint32_t s_reads_per_bank[256];
  * by 256-byte page so we can tell which region: WRAM-mirror ($0000-$1FFF),
  * SA-1 BWRAM ($6000-$7FFF), or ROM ($8000-$FFFF). */
 static uint32_t s_reads_per_page_bank0[256];
+
+/* Direct-page byte-level counters for $00:0000-$00:00FF (since 175M of
+ * 225M reads concentrated there). Tells us which specific DP variable
+ * the boot is hammering. */
+static uint32_t s_reads_per_dp_byte[256];
 static uint32_t s_total_traced_reads = 0;
 
 void smrpg_bus_trace_read(uint32_t addr) {
@@ -105,7 +110,11 @@ void smrpg_bus_trace_read(uint32_t addr) {
     uint8_t bank = (addr >> 16) & 0xFF;
     s_reads_per_bank[bank]++;
     if (bank == 0) {
-        s_reads_per_page_bank0[(addr >> 8) & 0xFF]++;
+        uint8_t page = (addr >> 8) & 0xFF;
+        s_reads_per_page_bank0[page]++;
+        if (page == 0) {
+            s_reads_per_dp_byte[addr & 0xFF]++;
+        }
     }
     if (addr == s_trace_last_addr) {
         s_trace_streak++;
@@ -143,6 +152,25 @@ static int hottest_page_bank0(void) {
         }
     }
     return hot;
+}
+
+/* Find top-3 DP byte addresses by read count. */
+static void top3_dp(int out_idx[3], uint32_t out_cnt[3]) {
+    for (int j = 0; j < 3; j++) { out_idx[j] = -1; out_cnt[j] = 0; }
+    for (int i = 0; i < 256; i++) {
+        uint32_t c = s_reads_per_dp_byte[i];
+        for (int j = 0; j < 3; j++) {
+            if (c > out_cnt[j]) {
+                for (int k = 2; k > j; k--) {
+                    out_cnt[k] = out_cnt[k-1];
+                    out_idx[k] = out_idx[k-1];
+                }
+                out_cnt[j] = c;
+                out_idx[j] = i;
+                break;
+            }
+        }
+    }
 }
 
 static void io_log_write(smrpg_bus_t *bus, uint32_t addr, uint8_t v) {
@@ -544,25 +572,15 @@ static u32      s_last_kdown = 0;
 static void refresh_live_status(void) {
     /* Append the live state into s_status_buf without disturbing post-boot
      * fields. Use a separate buffer + text slot? Simpler: rebuild here. */
-    int hb = hottest_bank();
-    int hp = hottest_page_bank0();
-    /* Label the page by region for at-a-glance interpretation. */
-    const char *region = "?";
-    if (hp >= 0) {
-        if (hp < 0x20)      region = "WRAM-mirror";
-        else if (hp < 0x60) region = "IO-mirror";
-        else if (hp < 0x80) region = "SA1-BWRAM";
-        else                region = "ROM-bank0";
-    }
+    int t_idx[3]; uint32_t t_cnt[3];
+    top3_dp(t_idx, t_cnt);
     snprintf(s_status_buf, sizeof s_status_buf,
-        "B:%d %s reads:%lu bank$%02X hotPg:$%02X (%s) x%lu",
+        "B:%d %s Top-DP: $%02X=%lu  $%02X=%lu  $%02X=%lu",
         s_boot_runs,
         s_last_abort_was_fuse ? "FUSE" : (s_boot_runs ? "OK" : "-"),
-        (unsigned long)s_total_traced_reads,
-        hb < 0 ? 0 : (unsigned)hb,
-        hp < 0 ? 0 : (unsigned)hp,
-        region,
-        hp < 0 ? 0UL : (unsigned long)s_reads_per_page_bank0[hp]);
+        t_idx[0] < 0 ? 0 : (unsigned)t_idx[0], (unsigned long)t_cnt[0],
+        t_idx[1] < 0 ? 0 : (unsigned)t_idx[1], (unsigned long)t_cnt[1],
+        t_idx[2] < 0 ? 0 : (unsigned)t_idx[2], (unsigned long)t_cnt[2]);
 }
 
 int main(int argc, char **argv) {
@@ -605,6 +623,7 @@ int main(int argc, char **argv) {
             s_total_traced_reads = 0;
             memset(s_reads_per_bank, 0, sizeof s_reads_per_bank);
             memset(s_reads_per_page_bank0, 0, sizeof s_reads_per_page_bank0);
+            memset(s_reads_per_dp_byte, 0, sizeof s_reads_per_dp_byte);
             s_boot_armed = 1;
             if (setjmp(s_boot_abort_jmp) == 0) {
                 cpu816_reset(&cpu);
