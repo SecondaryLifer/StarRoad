@@ -41,3 +41,32 @@ def test_expected_sha256_is_lowercase_hex_64_chars() -> None:
     assert len(EXPECTED_SHA256) == 64
     assert EXPECTED_SHA256 == EXPECTED_SHA256.lower()
     int(EXPECTED_SHA256, 16)  # raises if not hex
+
+
+def test_extract_header_writes_21_bytes(tmp_path: Path) -> None:
+    from tools.extract_rom import extract_internal_header
+
+    fake_rom = tmp_path / "fake.sfc"
+    # 32 KB so offset 0x7FC0 is in range; fill header region with known bytes.
+    data = bytearray(b"\x00" * 0x8000)
+    for i in range(21):
+        data[0x7FC0 + i] = (0x41 + i) & 0xFF  # 'A', 'B', 'C', ...
+    fake_rom.write_bytes(bytes(data))
+
+    out_dir = tmp_path / "out"
+    out_dir.mkdir()
+    out_file = extract_internal_header(fake_rom, out_dir)
+
+    assert out_file == out_dir / "snes_header.bin"
+    assert out_file.read_bytes() == bytes(range(0x41, 0x41 + 21))
+
+
+def test_extract_header_rejects_too_short(tmp_path: Path) -> None:
+    from tools.extract_rom import extract_internal_header
+
+    fake_rom = tmp_path / "tiny.sfc"
+    fake_rom.write_bytes(b"\x00" * 0x100)  # way smaller than 0x8000
+    out_dir = tmp_path / "out"
+    out_dir.mkdir()
+    with pytest.raises(RomValidationError):
+        extract_internal_header(fake_rom, out_dir)
