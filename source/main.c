@@ -160,8 +160,22 @@ static uint32_t s_dispatch_cur_count;
 static uint32_t s_dispatch_cur_table;
 static int      s_dispatch_cur_entry = -1;
 
+/* M1u-trace: dedicated counter for the decompressor's end-of-stream
+ * marker. CODE_C0FBCA is dispatch entry 15 of DATA_C0FBCC (byte $FF in
+ * the compressed stream). Each fire = one successful decompressor call
+ * that ran to completion. If this stays 0 while Disp ticks into the
+ * millions, the decompressor is never terminating. */
+static uint32_t s_decomp_eos_fires;
+/* Also keep per-entry counts for the C0FBCC table so we can see which
+ * handler dominates if EOS doesn't fire. */
+static uint32_t s_c0fbcc_entry_hits[16];
+
 void smrpg_dispatch_trace(uint32_t table, int entry) {
     s_dispatch_total++;
+    if (table == 0xC0FBCCu && (unsigned)entry < 16) {
+        s_c0fbcc_entry_hits[entry]++;
+        if (entry == 15) s_decomp_eos_fires++;
+    }
     if (table == s_dispatch_cur_table && entry == s_dispatch_cur_entry) {
         s_dispatch_cur_count++;
     } else {
@@ -507,7 +521,7 @@ static void install_io_handlers(smrpg_bus_t *bus) {
 
 static void splash_init(void) {
     s_splash_buf = C2D_TextBufNew(2048);
-    C2D_TextParse(&s_splash_title, s_splash_buf, "SMRPG 3DS port -- M1u");
+    C2D_TextParse(&s_splash_title, s_splash_buf, "SMRPG 3DS port -- M1u2");
     C2D_TextOptimize(&s_splash_title);
     C2D_TextParse(&s_splash_sub, s_splash_buf,
         "Boot path transpiled. Press A to run, START to exit.");
@@ -549,7 +563,7 @@ static void refresh_io_lines(void) {
         }
     }
     C2D_TextBufClear(s_splash_buf);
-    C2D_TextParse(&s_splash_title, s_splash_buf, "SMRPG 3DS port -- M1u");
+    C2D_TextParse(&s_splash_title, s_splash_buf, "SMRPG 3DS port -- M1u2");
     C2D_TextOptimize(&s_splash_title);
     C2D_TextParse(&s_splash_sub, s_splash_buf,
         "Boot path transpiled. Press A to re-run, START to exit.");
@@ -684,16 +698,28 @@ static void refresh_live_status(void) {
     if (s_last_fn_id >= 0 && s_last_fn_id < smrpg_fn_names_count) {
         last_name = smrpg_fn_names[s_last_fn_id];
     }
+    /* Find the hottest entry of DATA_C0FBCC for the splash. */
+    int   c0_top_entry = -1;
+    uint32_t c0_top_hits = 0;
+    for (int i = 0; i < 16; i++) {
+        if (s_c0fbcc_entry_hits[i] > c0_top_hits) {
+            c0_top_hits  = s_c0fbcc_entry_hits[i];
+            c0_top_entry = i;
+        }
+    }
     snprintf(s_status_buf, sizeof s_status_buf,
-        "B:%d %s Fn:%lu hot=%s x%lu last=%s Disp:%lu",
+        "B:%d %s Fn:%lu hot=%s x%lu Disp:%lu EOS:%lu C0FBCC#%d=%lu",
         s_boot_runs,
         s_last_abort_was_fuse ? "FUSE" : (s_boot_runs ? "OK" : "-"),
         (unsigned long)s_fn_entries,
         hot_name,
         (unsigned long)s_hottest_fn_count,
-        last_name,
-        (unsigned long)s_dispatch_total);
+        (unsigned long)s_dispatch_total,
+        (unsigned long)s_decomp_eos_fires,
+        c0_top_entry,
+        (unsigned long)c0_top_hits);
     (void)ptr_20;
+    (void)last_name;
     (void)t_idx;
     (void)t_cnt;
 }
@@ -782,6 +808,8 @@ int main(int argc, char **argv) {
             s_last_fn_id = -1;
             s_hottest_fn_id = -1;
             s_hottest_fn_count = 0;
+            s_decomp_eos_fires = 0;
+            memset(s_c0fbcc_entry_hits, 0, sizeof s_c0fbcc_entry_hits);
             s_boot_armed = 1;
             if (setjmp(s_boot_abort_jmp) == 0) {
                 cpu816_reset(&cpu);
