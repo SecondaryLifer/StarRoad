@@ -82,13 +82,20 @@ static jmp_buf s_boot_abort_jmp;
 static int     s_boot_armed = 0;
 static uint32_t s_io_total = 0;
 static int     s_last_abort_was_fuse = 0;
-#define BOOT_FUSE_IO_LIMIT 2000000
+static int     s_last_abort_kind = 0;   /* 0=none, 1=IO fuse, 2=Fn fuse */
+/* M1v aftermath: EOS:1 ran cleanly with the boot then writing $2100
+ * almost 2M times — fade-in animation racing through frames because
+ * our $4210 toggle gives instant "vblank" so the wait loops exit
+ * immediately. Bump the IO ceiling so we can see how far the boot
+ * actually wants to go before settling. */
+#define BOOT_FUSE_IO_LIMIT 50000000
 
 static inline void fuse_tick(void) {
     s_io_total++;
     if (s_io_total > BOOT_FUSE_IO_LIMIT && s_boot_armed) {
         s_boot_armed = 0;
         s_last_abort_was_fuse = 1;
+        s_last_abort_kind = 1;
         longjmp(s_boot_abort_jmp, 1);
     }
 }
@@ -111,6 +118,7 @@ void smrpg_fuse_tick(void) {
     if (s_fn_entries > BOOT_FUSE_FN_LIMIT && s_boot_armed) {
         s_boot_armed = 0;
         s_last_abort_was_fuse = 1;
+        s_last_abort_kind = 2;
         longjmp(s_boot_abort_jmp, 1);
     }
 }
@@ -141,6 +149,7 @@ void smrpg_fuse_tick_id(int id) {
     if (s_fn_entries > BOOT_FUSE_FN_LIMIT && s_boot_armed) {
         s_boot_armed = 0;
         s_last_abort_was_fuse = 1;
+        s_last_abort_kind = 2;
         longjmp(s_boot_abort_jmp, 1);
     }
 }
@@ -521,7 +530,7 @@ static void install_io_handlers(smrpg_bus_t *bus) {
 
 static void splash_init(void) {
     s_splash_buf = C2D_TextBufNew(2048);
-    C2D_TextParse(&s_splash_title, s_splash_buf, "SMRPG 3DS port -- M1v");
+    C2D_TextParse(&s_splash_title, s_splash_buf, "SMRPG 3DS port -- M1v2");
     C2D_TextOptimize(&s_splash_title);
     C2D_TextParse(&s_splash_sub, s_splash_buf,
         "Boot path transpiled. Press A to run, START to exit.");
@@ -563,7 +572,7 @@ static void refresh_io_lines(void) {
         }
     }
     C2D_TextBufClear(s_splash_buf);
-    C2D_TextParse(&s_splash_title, s_splash_buf, "SMRPG 3DS port -- M1v");
+    C2D_TextParse(&s_splash_title, s_splash_buf, "SMRPG 3DS port -- M1v2");
     C2D_TextOptimize(&s_splash_title);
     C2D_TextParse(&s_splash_sub, s_splash_buf,
         "Boot path transpiled. Press A to re-run, START to exit.");
@@ -707,11 +716,16 @@ static void refresh_live_status(void) {
             c0_top_entry = i;
         }
     }
+    const char *abort_label =
+        s_last_abort_kind == 1 ? "IO" :
+        s_last_abort_kind == 2 ? "FN" :
+        (s_boot_runs ? "OK" : "-");
     snprintf(s_status_buf, sizeof s_status_buf,
-        "B:%d %s Fn:%lu hot=%s x%lu Disp:%lu EOS:%lu C0FBCC#%d=%lu",
+        "B:%d %s Fn:%lu IO:%lu hot=%s x%lu Disp:%lu EOS:%lu C0FBCC#%d=%lu",
         s_boot_runs,
-        s_last_abort_was_fuse ? "FUSE" : (s_boot_runs ? "OK" : "-"),
+        abort_label,
         (unsigned long)s_fn_entries,
+        (unsigned long)s_io_total,
         hot_name,
         (unsigned long)s_hottest_fn_count,
         (unsigned long)s_dispatch_total,
@@ -786,6 +800,7 @@ int main(int argc, char **argv) {
             s_io_total = 0;
             s_fn_entries = 0;
             s_last_abort_was_fuse = 0;
+            s_last_abort_kind = 0;
             s_trace_last_addr = 0xFFFFFFFF;
             s_trace_streak = 0;
             s_trace_hot_addr = 0;
