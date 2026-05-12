@@ -530,7 +530,7 @@ static void install_io_handlers(smrpg_bus_t *bus) {
 
 static void splash_init(void) {
     s_splash_buf = C2D_TextBufNew(2048);
-    C2D_TextParse(&s_splash_title, s_splash_buf, "SMRPG 3DS port -- M1v2");
+    C2D_TextParse(&s_splash_title, s_splash_buf, "SMRPG 3DS port -- M1v3");
     C2D_TextOptimize(&s_splash_title);
     C2D_TextParse(&s_splash_sub, s_splash_buf,
         "Boot path transpiled. Press A to run, START to exit.");
@@ -572,7 +572,7 @@ static void refresh_io_lines(void) {
         }
     }
     C2D_TextBufClear(s_splash_buf);
-    C2D_TextParse(&s_splash_title, s_splash_buf, "SMRPG 3DS port -- M1v2");
+    C2D_TextParse(&s_splash_title, s_splash_buf, "SMRPG 3DS port -- M1v3");
     C2D_TextOptimize(&s_splash_title);
     C2D_TextParse(&s_splash_sub, s_splash_buf,
         "Boot path transpiled. Press A to re-run, START to exit.");
@@ -707,6 +707,20 @@ static void refresh_live_status(void) {
     if (s_last_fn_id >= 0 && s_last_fn_id < smrpg_fn_names_count) {
         last_name = smrpg_fn_names[s_last_fn_id];
     }
+    /* Scan for the hottest CODE_ function (skip numeric-only IDs like
+     * smrpg_8386469 which are stubs for JSL $7FF7A5 etc.). Linear over
+     * all IDs but only runs once per status refresh. */
+    int code_top_id = -1;
+    uint32_t code_top_count = 0;
+    for (int i = 0; i < smrpg_fn_names_count; i++) {
+        if (s_fn_call_counts[i] <= code_top_count) continue;
+        const char *nm = smrpg_fn_names[i];
+        if (nm[0] != 'C') continue;   /* skip stubs whose names are pure digits */
+        code_top_count = s_fn_call_counts[i];
+        code_top_id    = i;
+    }
+    const char *code_hot_name =
+        (code_top_id >= 0) ? smrpg_fn_names[code_top_id] : "?";
     /* Find the hottest entry of DATA_C0FBCC for the splash. */
     int   c0_top_entry = -1;
     uint32_t c0_top_hits = 0;
@@ -721,17 +735,20 @@ static void refresh_live_status(void) {
         s_last_abort_kind == 2 ? "FN" :
         (s_boot_runs ? "OK" : "-");
     snprintf(s_status_buf, sizeof s_status_buf,
-        "B:%d %s Fn:%lu IO:%lu hot=%s x%lu Disp:%lu EOS:%lu C0FBCC#%d=%lu",
+        "B:%d %s Fn:%lu hot=%s x%lu C=%s x%lu DMA:%lu/%lu->%02X EOS:%lu",
         s_boot_runs,
         abort_label,
         (unsigned long)s_fn_entries,
-        (unsigned long)s_io_total,
         hot_name,
         (unsigned long)s_hottest_fn_count,
-        (unsigned long)s_dispatch_total,
-        (unsigned long)s_decomp_eos_fires,
-        c0_top_entry,
-        (unsigned long)c0_top_hits);
+        code_hot_name,
+        (unsigned long)code_top_count,
+        (unsigned long)s_dma_transfers,
+        (unsigned long)s_dma_bytes,
+        (unsigned)s_last_dma_b_target,
+        (unsigned long)s_decomp_eos_fires);
+    (void)c0_top_entry;
+    (void)c0_top_hits;
     (void)ptr_20;
     (void)last_name;
     (void)t_idx;
