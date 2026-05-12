@@ -291,6 +291,13 @@ static void top3_dp(int out_idx[3], uint32_t out_cnt[3]) {
     }
 }
 
+/* When set, DMA dispatcher is actively flushing bytes through io_log_write.
+ * DMA transfers can be tens of thousands of bytes per trigger; counting
+ * each one as a "tight-loop tick" would trip the IO fuse on a single fade
+ * animation. We still bump s_io_write_counts so the splash shows what
+ * was transferred where, but we skip the per-byte fuse_tick(). */
+static int s_in_dma_dispatch;
+
 static void io_log_write(smrpg_bus_t *bus, uint32_t addr, uint8_t v) {
     int slot = smrpg_bus_io_slot(addr);
     if (slot >= 0 && slot < 0x400) {
@@ -298,7 +305,7 @@ static void io_log_write(smrpg_bus_t *bus, uint32_t addr, uint8_t v) {
     }
     /* Still write to backing RAM so reads return what was written. */
     bus->ram[addr & (SMRPG_BUS_SIZE - 1)] = v;
-    fuse_tick();
+    if (!s_in_dma_dispatch) fuse_tick();
 }
 
 /* M2a: NMI/vblank stubs.
@@ -443,6 +450,7 @@ static void io_dma_chan_write(smrpg_bus_t *bus, uint32_t addr, uint8_t v) {
 /* MDMAEN trigger: for each set bit in v, run that channel. */
 static void io_mdmaen_write(smrpg_bus_t *bus, uint32_t addr, uint8_t v) {
     (void)addr;
+    s_in_dma_dispatch = 1;
     for (int ch = 0; ch < 8; ch++) {
         if (!(v & (1 << ch))) continue;
         uint8_t  param  = s_dma_regs[ch][0];
@@ -496,6 +504,7 @@ static void io_mdmaen_write(smrpg_bus_t *bus, uint32_t addr, uint8_t v) {
         s_last_dma_b_target = bbase;
         s_last_dma_count = count;
     }
+    s_in_dma_dispatch = 0;
 }
 
 static uint32_t slot_to_addr(int slot) {
@@ -530,7 +539,7 @@ static void install_io_handlers(smrpg_bus_t *bus) {
 
 static void splash_init(void) {
     s_splash_buf = C2D_TextBufNew(2048);
-    C2D_TextParse(&s_splash_title, s_splash_buf, "SMRPG 3DS port -- M1v3");
+    C2D_TextParse(&s_splash_title, s_splash_buf, "SMRPG 3DS port -- M1v4");
     C2D_TextOptimize(&s_splash_title);
     C2D_TextParse(&s_splash_sub, s_splash_buf,
         "Boot path transpiled. Press A to run, START to exit.");
@@ -572,7 +581,7 @@ static void refresh_io_lines(void) {
         }
     }
     C2D_TextBufClear(s_splash_buf);
-    C2D_TextParse(&s_splash_title, s_splash_buf, "SMRPG 3DS port -- M1v3");
+    C2D_TextParse(&s_splash_title, s_splash_buf, "SMRPG 3DS port -- M1v4");
     C2D_TextOptimize(&s_splash_title);
     C2D_TextParse(&s_splash_sub, s_splash_buf,
         "Boot path transpiled. Press A to re-run, START to exit.");
@@ -842,6 +851,11 @@ int main(int argc, char **argv) {
             s_hottest_fn_count = 0;
             s_decomp_eos_fires = 0;
             memset(s_c0fbcc_entry_hits, 0, sizeof s_c0fbcc_entry_hits);
+            s_dma_transfers = 0;
+            s_dma_bytes = 0;
+            s_last_dma_b_target = 0xFF;
+            s_last_dma_count = 0;
+            s_in_dma_dispatch = 0;
             s_boot_armed = 1;
             if (setjmp(s_boot_abort_jmp) == 0) {
                 cpu816_reset(&cpu);
