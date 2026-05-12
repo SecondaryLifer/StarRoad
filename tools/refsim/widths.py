@@ -36,16 +36,22 @@ def analyze(insns: list[Instruction],
     paths arrive with different widths.
     """
     a0, x0 = entry.get("a"), entry.get("x")
-    # M1h: no directive at all -- assume 8-bit (matches emulation-mode
-    # default at boot). Real boot routines in the disassembly almost
-    # never carry directives, so this fallback unblocks them.
-    # M1s: now decoder may infer ONE side from `.w`/`.b` immediate hints;
-    # default the other side to 8 so routines with mixed evidence still
-    # analyze (used to be a hard error).
+    # Defaults when neither M1s inference nor an explicit `.A?/.X?`
+    # directive set the entry width:
+    #   - a defaults to 8 (M=1 / 8-bit A is the common state through
+    #     much of the game; routines that need 16-bit A flip to it
+    #     locally via REP $20).
+    #   - x defaults to 16 (M1u): the reset vector at CODE_C07F90 ->
+    #     CODE_C00088 runs `REP $30` very early, which clears both M
+    #     and X. From that point on every routine inherits X=0 unless
+    #     it explicitly sets X=1 with SEP $10. Defaulting X to 8 left
+    #     CODE_C0F7B6 and every dispatch handler emitting 8-bit INY,
+    #     so Y wrapped at $FF, the parser re-read the same bytes
+    #     forever, and EOS never fired even after 3.4M dispatches.
     if a0 is None:
         a0 = 8
     if x0 is None:
-        x0 = 8
+        x0 = 16
 
     # Reverse-index labels by instruction index for join detection.
     idx_to_label = {idx: name for name, idx in labels.items()}

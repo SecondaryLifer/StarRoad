@@ -521,7 +521,7 @@ static void install_io_handlers(smrpg_bus_t *bus) {
 
 static void splash_init(void) {
     s_splash_buf = C2D_TextBufNew(2048);
-    C2D_TextParse(&s_splash_title, s_splash_buf, "SMRPG 3DS port -- M1u2");
+    C2D_TextParse(&s_splash_title, s_splash_buf, "SMRPG 3DS port -- M1v");
     C2D_TextOptimize(&s_splash_title);
     C2D_TextParse(&s_splash_sub, s_splash_buf,
         "Boot path transpiled. Press A to run, START to exit.");
@@ -563,7 +563,7 @@ static void refresh_io_lines(void) {
         }
     }
     C2D_TextBufClear(s_splash_buf);
-    C2D_TextParse(&s_splash_title, s_splash_buf, "SMRPG 3DS port -- M1u2");
+    C2D_TextParse(&s_splash_title, s_splash_buf, "SMRPG 3DS port -- M1v");
     C2D_TextOptimize(&s_splash_title);
     C2D_TextParse(&s_splash_sub, s_splash_buf,
         "Boot path transpiled. Press A to re-run, START to exit.");

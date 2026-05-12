@@ -96,8 +96,12 @@ def test_widths_branch_join_conflicting_raises(tmp_path):
         analyze(insns, labels, entry)
 
 
-def test_widths_no_directive_defaults_to_8bit(tmp_path):
-    """M1h: no directive at all => default to (M=1, X=1) = 8-bit."""
+def test_widths_no_directive_defaults_a8_x16(tmp_path):
+    """M1v: no directive + no M1s hint => default A=8, X=16.
+    The SNES reset path runs `REP $30` very early so X-flag=0 across
+    most of the game. Defaulting X=8 made every CODE_C0F7B6/handler
+    emit 8-bit INY and the decompressor never terminated. A stays 8
+    because M-flag flips back to 1 routinely (boot path, common case)."""
     insns, labels, entry = _decode(tmp_path, """
         ENTRY:
             LDA.b #$05
@@ -105,7 +109,7 @@ def test_widths_no_directive_defaults_to_8bit(tmp_path):
     """)
     analyze(insns, labels, entry)
     assert insns[0].a_width == 8
-    assert insns[0].x_width == 8
+    assert insns[0].x_width == 16
 
 
 def test_widths_m1s_infers_x16_from_ldy_w_immediate(tmp_path):
@@ -134,11 +138,9 @@ def test_widths_m1s_infers_a16_from_lda_w_immediate(tmp_path):
 
 
 def test_widths_partial_directive_defaults_missing_side(tmp_path):
-    """M1s: a partial directive used to be a hard error. Now the decoder
-    may infer the missing side from `.w`/`.b` immediate suffixes, and
-    the analyzer defaults whatever's still missing to 8-bit. The boot's
-    real disassembly almost never carries both directives, so this is the
-    pragmatic path."""
+    """M1s + M1v: partial directive sets one side; the other is
+    defaulted (A=8 / X=16). Explicit `.A?/.X?` directives always
+    win against the default."""
     insns, labels, entry = _decode(tmp_path, """
         ENTRY:
             .A8
@@ -147,7 +149,7 @@ def test_widths_partial_directive_defaults_missing_side(tmp_path):
     """)
     analyze(insns, labels, entry)
     assert insns[0].a_width == 8
-    assert insns[0].x_width == 8
+    assert insns[0].x_width == 16
 
 
 def test_widths_rep_30_flips_both(tmp_path):
