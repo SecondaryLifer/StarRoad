@@ -535,7 +535,7 @@ static void install_io_handlers(smrpg_bus_t *bus) {
 
 static void splash_init(void) {
     s_splash_buf = C2D_TextBufNew(2048);
-    C2D_TextParse(&s_splash_title, s_splash_buf, "SMRPG 3DS port -- M1v6");
+    C2D_TextParse(&s_splash_title, s_splash_buf, "SMRPG 3DS port -- M1v7");
     C2D_TextOptimize(&s_splash_title);
     C2D_TextParse(&s_splash_sub, s_splash_buf,
         "Boot path transpiled. Press A to run, START to exit.");
@@ -577,7 +577,7 @@ static void refresh_io_lines(void) {
         }
     }
     C2D_TextBufClear(s_splash_buf);
-    C2D_TextParse(&s_splash_title, s_splash_buf, "SMRPG 3DS port -- M1v6");
+    C2D_TextParse(&s_splash_title, s_splash_buf, "SMRPG 3DS port -- M1v7");
     C2D_TextOptimize(&s_splash_title);
     C2D_TextParse(&s_splash_sub, s_splash_buf,
         "Boot path transpiled. Press A to re-run, START to exit.");
@@ -695,6 +695,8 @@ static void splash_draw(C3D_RenderTarget *top) {
  * being seen. */
 static uint32_t s_frame = 0;
 static u32      s_last_kdown = 0;
+static u32      s_last_kheld = 0;
+static u32      s_kdown_seen = 0;   /* OR of every kDown bit ever seen */
 
 static void refresh_live_status(void) {
     /* Append the live state into s_status_buf without disturbing post-boot
@@ -822,6 +824,8 @@ int main(int argc, char **argv) {
         hidScanInput();
         u32 kDown = hidKeysDown();
         s_last_kdown = kDown;
+        s_kdown_seen |= kDown;
+        s_last_kheld = hidKeysHeld();
         if (kDown & KEY_START) break;
         if ((kDown & KEY_A) && s_rom_loaded) {
             s_io_total = 0;
@@ -895,13 +899,16 @@ int main(int argc, char **argv) {
             C2D_TextBufClear(s_splash_buf);
             C2D_TextParse(&s_splash_title, s_splash_buf, "SMRPG 3DS port -- live");
             C2D_TextOptimize(&s_splash_title);
-            /* Embed s_last_kdown so we can verify input is reaching the app.
-             * If KEY_A presses never change this, the input pipeline is the
-             * problem -- not the boot or fuse. */
-            char sub[96];
+            /* Show input pipeline state. `seen` is the OR of every kDown
+             * bit ever observed in this session, so it captures keys you
+             * pressed earlier too. If `seen` is 00000000 after pressing
+             * buttons, Azahar simply isn't routing input to the app. */
+            char sub[120];
             snprintf(sub, sizeof sub,
-                "kdown=%08lX  A=boot  START=exit  SELECT=fn",
-                (unsigned long)s_last_kdown);
+                "kdown=%08lX held=%08lX seen=%08lX",
+                (unsigned long)s_last_kdown,
+                (unsigned long)s_last_kheld,
+                (unsigned long)s_kdown_seen);
             C2D_TextParse(&s_splash_sub, s_splash_buf, sub);
             C2D_TextOptimize(&s_splash_sub);
             C2D_TextParse(&s_splash_hint, s_splash_buf,
