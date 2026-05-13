@@ -535,7 +535,7 @@ static void install_io_handlers(smrpg_bus_t *bus) {
 
 static void splash_init(void) {
     s_splash_buf = C2D_TextBufNew(2048);
-    C2D_TextParse(&s_splash_title, s_splash_buf, "SMRPG 3DS port -- M1v5");
+    C2D_TextParse(&s_splash_title, s_splash_buf, "SMRPG 3DS port -- M1v6");
     C2D_TextOptimize(&s_splash_title);
     C2D_TextParse(&s_splash_sub, s_splash_buf,
         "Boot path transpiled. Press A to run, START to exit.");
@@ -577,7 +577,7 @@ static void refresh_io_lines(void) {
         }
     }
     C2D_TextBufClear(s_splash_buf);
-    C2D_TextParse(&s_splash_title, s_splash_buf, "SMRPG 3DS port -- M1v5");
+    C2D_TextParse(&s_splash_title, s_splash_buf, "SMRPG 3DS port -- M1v6");
     C2D_TextOptimize(&s_splash_title);
     C2D_TextParse(&s_splash_sub, s_splash_buf,
         "Boot path transpiled. Press A to re-run, START to exit.");
@@ -666,8 +666,12 @@ static void splash_draw(C3D_RenderTarget *top) {
     C2D_SceneBegin(top);
 
     C2D_DrawText(&s_splash_title,  C2D_WithColor,   8.0f,  4.0f, 0.5f, 0.55f, 0.55f, white);
-    C2D_DrawText(&s_splash_status, C2D_WithColor,   8.0f, 28.0f, 0.5f, 0.34f, 0.34f, accent);
-    C2D_DrawText(&s_splash_sub,    C2D_WithColor,   8.0f, 48.0f, 0.5f, 0.34f, 0.34f, dim);
+    /* M1v6: the hint line was being parsed but never drawn. ROM-status
+     * messages (loaded / load FAILED) have been invisible the whole time.
+     * Render it just under the title now. */
+    C2D_DrawText(&s_splash_hint,   C2D_WithColor,   8.0f, 18.0f, 0.5f, 0.34f, 0.34f, dim);
+    C2D_DrawText(&s_splash_status, C2D_WithColor,   8.0f, 32.0f, 0.5f, 0.34f, 0.34f, accent);
+    C2D_DrawText(&s_splash_sub,    C2D_WithColor,   8.0f, 52.0f, 0.5f, 0.34f, 0.34f, dim);
 
     /* CGRAM swatch: 16x16 grid of 6px squares = 96px wide, on the left. */
     draw_cgram_swatch(top, 8.0f, 70.0f, 6.0f);
@@ -891,8 +895,14 @@ int main(int argc, char **argv) {
             C2D_TextBufClear(s_splash_buf);
             C2D_TextParse(&s_splash_title, s_splash_buf, "SMRPG 3DS port -- live");
             C2D_TextOptimize(&s_splash_title);
-            C2D_TextParse(&s_splash_sub, s_splash_buf,
-                "Press A to run boot, START to exit. SELECT for one fn.");
+            /* Embed s_last_kdown so we can verify input is reaching the app.
+             * If KEY_A presses never change this, the input pipeline is the
+             * problem -- not the boot or fuse. */
+            char sub[96];
+            snprintf(sub, sizeof sub,
+                "kdown=%08lX  A=boot  START=exit  SELECT=fn",
+                (unsigned long)s_last_kdown);
+            C2D_TextParse(&s_splash_sub, s_splash_buf, sub);
             C2D_TextOptimize(&s_splash_sub);
             C2D_TextParse(&s_splash_hint, s_splash_buf,
                 s_persistent_hint[0] ? s_persistent_hint
