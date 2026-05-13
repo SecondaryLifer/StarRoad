@@ -41,6 +41,7 @@ unsigned int __stacksize__ = 16 * 1024 * 1024;
 
 static int  s_rom_loaded = 0;
 static char s_rom_err[80];
+static char s_persistent_hint[96];
 
 static int load_rom_into_bus(smrpg_bus_t *bus, char *err_buf, size_t err_buf_sz) {
     FILE *f = fopen("romfs:/smrpg.sfc", "rb");
@@ -83,12 +84,11 @@ static int     s_boot_armed = 0;
 static uint32_t s_io_total = 0;
 static int     s_last_abort_was_fuse = 0;
 static int     s_last_abort_kind = 0;   /* 0=none, 1=IO fuse, 2=Fn fuse */
-/* M1v aftermath: EOS:1 ran cleanly with the boot then writing $2100
- * almost 2M times — fade-in animation racing through frames because
- * our $4210 toggle gives instant "vblank" so the wait loops exit
- * immediately. Bump the IO ceiling so we can see how far the boot
- * actually wants to go before settling. */
-#define BOOT_FUSE_IO_LIMIT 50000000
+/* M1v5: fast-diagnostic ceilings. M1v4's IO bump (50M) combined with
+ * the DMA fuse exemption let the boot run "for 2 hours" without firing
+ * either fuse, leaving no visible feedback. Drop both fuses way down
+ * so we get a status readout in seconds and can iterate. */
+#define BOOT_FUSE_IO_LIMIT 5000000u
 
 static inline void fuse_tick(void) {
     s_io_total++;
@@ -105,13 +105,9 @@ static inline void fuse_tick(void) {
  * IO). Limit is generous: the boot reasonably entries ~50k functions before
  * settling into the main loop. */
 static uint32_t s_fn_entries = 0;
-/* 50M tripped before any dispatch fired on M1r (Disp:0). 500M proved
- * we're function-call-heavy (500M Fn for only 197K IO writes) but takes
- * many minutes on Azahar. M1s fixed the dispatch root cause; with M1t's
- * per-function hit counter we don't need brute fuse headroom, so drop
- * back to 100M — fast iteration, still enough to characterize the new
- * hang downstream of the decompressor. */
-#define BOOT_FUSE_FN_LIMIT 100000000u
+/* M1v5: drop Fn fuse to 10M for fast diagnostic feedback. If the boot
+ * truly converges, 10M will see it. If it hangs, we'll know in ~5 sec. */
+#define BOOT_FUSE_FN_LIMIT 10000000u
 
 void smrpg_fuse_tick(void) {
     s_fn_entries++;
@@ -539,7 +535,7 @@ static void install_io_handlers(smrpg_bus_t *bus) {
 
 static void splash_init(void) {
     s_splash_buf = C2D_TextBufNew(2048);
-    C2D_TextParse(&s_splash_title, s_splash_buf, "SMRPG 3DS port -- M1v4");
+    C2D_TextParse(&s_splash_title, s_splash_buf, "SMRPG 3DS port -- M1v5");
     C2D_TextOptimize(&s_splash_title);
     C2D_TextParse(&s_splash_sub, s_splash_buf,
         "Boot path transpiled. Press A to run, START to exit.");
@@ -581,7 +577,7 @@ static void refresh_io_lines(void) {
         }
     }
     C2D_TextBufClear(s_splash_buf);
-    C2D_TextParse(&s_splash_title, s_splash_buf, "SMRPG 3DS port -- M1v4");
+    C2D_TextParse(&s_splash_title, s_splash_buf, "SMRPG 3DS port -- M1v5");
     C2D_TextOptimize(&s_splash_title);
     C2D_TextParse(&s_splash_sub, s_splash_buf,
         "Boot path transpiled. Press A to re-run, START to exit.");
@@ -800,19 +796,20 @@ int main(int argc, char **argv) {
                                  s_rom_err, sizeof s_rom_err) == 0) {
         s_rom_loaded = 1;
     }
-    /* Splash hint reflects rom load state; safe to call after splash_init. */
-    {
-        char hint[96];
-        if (s_rom_loaded) {
-            snprintf(hint, sizeof hint,
-                "ROM loaded into bus @ $C00000 (4 MB). Press A to boot.");
-        } else {
-            snprintf(hint, sizeof hint,
-                "ROM load FAILED: %s", s_rom_err);
-        }
-        C2D_TextParse(&s_splash_hint, s_splash_buf, hint);
-        C2D_TextOptimize(&s_splash_hint);
+    /* Persistent ROM-status hint string. refresh_live_status() re-applies
+     * this verbatim each tick so it doesn't get clobbered by transient
+     * messages -- without that, the "ROM load FAILED" message would only
+     * be visible for the first ~130ms after launch and the user couldn't
+     * tell why pressing A does nothing. */
+    if (s_rom_loaded) {
+        snprintf(s_persistent_hint, sizeof s_persistent_hint,
+            "ROM OK build %s. Press A.", __TIME__);
+    } else {
+        snprintf(s_persistent_hint, sizeof s_persistent_hint,
+            "ROM FAILED: %s", s_rom_err);
     }
+    C2D_TextParse(&s_splash_hint, s_splash_buf, s_persistent_hint);
+    C2D_TextOptimize(&s_splash_hint);
 
     cpu816_t cpu;
     cpu816_reset(&cpu);
@@ -898,7 +895,8 @@ int main(int argc, char **argv) {
                 "Press A to run boot, START to exit. SELECT for one fn.");
             C2D_TextOptimize(&s_splash_sub);
             C2D_TextParse(&s_splash_hint, s_splash_buf,
-                "Live status updates every frame:");
+                s_persistent_hint[0] ? s_persistent_hint
+                                     : "Live status updates every frame:");
             C2D_TextOptimize(&s_splash_hint);
             C2D_TextParse(&s_splash_status, s_splash_buf, s_status_buf);
             C2D_TextOptimize(&s_splash_status);
