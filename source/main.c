@@ -303,6 +303,13 @@ static void io_log_write(smrpg_bus_t *bus, uint32_t addr, uint8_t v) {
         s_io_write_counts[slot]++;
     }
     bus->ram[addr & (SMRPG_BUS_SIZE - 1)] = v;
+    /* M1x: MDMA-driven writes to $2100 (INIDISP fade brightness) are the
+     * SMRPG vblank-fade pattern. Real SNES rate-limits this via vblank
+     * duration (~5KB/trigger); we transfer the full count (typically
+     * 64KB) per trigger which floods the fuse for no real reason. Exempt
+     * just that combination so the fade can complete in transpiled code
+     * without dominating the budget. CPU-direct STA $2100 still counts. */
+    if (s_in_dma_dispatch && (addr & 0xFFFF) == 0x2100) return;
     fuse_tick();
 }
 
@@ -537,7 +544,7 @@ static void install_io_handlers(smrpg_bus_t *bus) {
 
 static void splash_init(void) {
     s_splash_buf = C2D_TextBufNew(2048);
-    C2D_TextParse(&s_splash_title, s_splash_buf, "SMRPG 3DS port -- M1w");
+    C2D_TextParse(&s_splash_title, s_splash_buf, "SMRPG 3DS port -- M1x");
     C2D_TextOptimize(&s_splash_title);
     C2D_TextParse(&s_splash_sub, s_splash_buf,
         "Boot path transpiled. Press A to run, START to exit.");
@@ -579,7 +586,7 @@ static void refresh_io_lines(void) {
         }
     }
     C2D_TextBufClear(s_splash_buf);
-    C2D_TextParse(&s_splash_title, s_splash_buf, "SMRPG 3DS port -- M1w");
+    C2D_TextParse(&s_splash_title, s_splash_buf, "SMRPG 3DS port -- M1x");
     C2D_TextOptimize(&s_splash_title);
     C2D_TextParse(&s_splash_sub, s_splash_buf,
         "Boot path transpiled. Press A to re-run, START to exit.");
