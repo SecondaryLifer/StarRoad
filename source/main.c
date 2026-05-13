@@ -84,12 +84,10 @@ static int     s_boot_armed = 0;
 static uint32_t s_io_total = 0;
 static int     s_last_abort_was_fuse = 0;
 static int     s_last_abort_kind = 0;   /* 0=none, 1=IO fuse, 2=Fn fuse */
-/* M1w: M1v9's 5M trips just before the fade animation completes
- * (76 DMA transfers, each ~64KB to $2100). 20M gives ~4x headroom
- * so the fade can finish and the boot can reach whatever comes
- * next. Still well below the 50M zone where the boot historically
- * hit a hard crash. */
-#define BOOT_FUSE_IO_LIMIT 20000000u
+/* M1y: revert M1w bump. 20M let the boot run far enough to hit the
+ * latent crash we saw in M1v6/M1v7 (Azahar segfaults). 5M trips during
+ * fade animation but stays safely before crash. */
+#define BOOT_FUSE_IO_LIMIT 5000000u
 
 static inline void fuse_tick(void) {
     s_io_total++;
@@ -303,13 +301,10 @@ static void io_log_write(smrpg_bus_t *bus, uint32_t addr, uint8_t v) {
         s_io_write_counts[slot]++;
     }
     bus->ram[addr & (SMRPG_BUS_SIZE - 1)] = v;
-    /* M1x: MDMA-driven writes to $2100 (INIDISP fade brightness) are the
-     * SMRPG vblank-fade pattern. Real SNES rate-limits this via vblank
-     * duration (~5KB/trigger); we transfer the full count (typically
-     * 64KB) per trigger which floods the fuse for no real reason. Exempt
-     * just that combination so the fade can complete in transpiled code
-     * without dominating the budget. CPU-direct STA $2100 still counts. */
-    if (s_in_dma_dispatch && (addr & 0xFFFF) == 0x2100) return;
+    /* M1x reverted: exempting $2100 DMA from the fuse let the boot reach
+     * the latent crash zone from M1v6/M1v7 and Azahar hard-crashed when
+     * the user pressed A. Until we find/fix that downstream bug, all IO
+     * writes count toward the fuse so the boot trips safely during fade. */
     fuse_tick();
 }
 
@@ -544,7 +539,7 @@ static void install_io_handlers(smrpg_bus_t *bus) {
 
 static void splash_init(void) {
     s_splash_buf = C2D_TextBufNew(2048);
-    C2D_TextParse(&s_splash_title, s_splash_buf, "SMRPG 3DS port -- M1x");
+    C2D_TextParse(&s_splash_title, s_splash_buf, "SMRPG 3DS port -- M1y");
     C2D_TextOptimize(&s_splash_title);
     C2D_TextParse(&s_splash_sub, s_splash_buf,
         "Boot path transpiled. Press A to run, START to exit.");
@@ -586,7 +581,7 @@ static void refresh_io_lines(void) {
         }
     }
     C2D_TextBufClear(s_splash_buf);
-    C2D_TextParse(&s_splash_title, s_splash_buf, "SMRPG 3DS port -- M1x");
+    C2D_TextParse(&s_splash_title, s_splash_buf, "SMRPG 3DS port -- M1y");
     C2D_TextOptimize(&s_splash_title);
     C2D_TextParse(&s_splash_sub, s_splash_buf,
         "Boot path transpiled. Press A to re-run, START to exit.");
