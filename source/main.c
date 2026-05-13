@@ -84,10 +84,10 @@ static int     s_boot_armed = 0;
 static uint32_t s_io_total = 0;
 static int     s_last_abort_was_fuse = 0;
 static int     s_last_abort_kind = 0;   /* 0=none, 1=IO fuse, 2=Fn fuse */
-/* M1v5: fast-diagnostic ceilings. M1v4's IO bump (50M) combined with
- * the DMA fuse exemption let the boot run "for 2 hours" without firing
- * either fuse, leaving no visible feedback. Drop both fuses way down
- * so we get a status readout in seconds and can iterate. */
+/* M1v9: 5M was a debug-only choice from M1v5 (DMA exemption made
+ * even 50M trip painfully slowly). With DMA back in the fuse, 5M
+ * trips in ~1-2 sec on Azahar — fine for diagnosis. Bump back up
+ * later when we want to see the boot run longer. */
 #define BOOT_FUSE_IO_LIMIT 5000000u
 
 static inline void fuse_tick(void) {
@@ -287,11 +287,13 @@ static void top3_dp(int out_idx[3], uint32_t out_cnt[3]) {
     }
 }
 
-/* When set, DMA dispatcher is actively flushing bytes through io_log_write.
- * DMA transfers can be tens of thousands of bytes per trigger; counting
- * each one as a "tight-loop tick" would trip the IO fuse on a single fade
- * animation. We still bump s_io_write_counts so the splash shows what
- * was transferred where, but we skip the per-byte fuse_tick(). */
+/* M1v9 revert: M1v4 had DMA writes skip fuse_tick so the fade animation
+ * could complete, but on Azahar that let the boot run far past where it
+ * had ever run before AND ended in a hard crash (user reports app dies
+ * the moment A is pressed). Re-include DMA in the fuse so the boot
+ * trips early and we can characterize the new crash incrementally. The
+ * unused flag is kept around (no harm) in case we want to selectively
+ * suppress in the future. */
 static int s_in_dma_dispatch;
 
 static void io_log_write(smrpg_bus_t *bus, uint32_t addr, uint8_t v) {
@@ -299,9 +301,8 @@ static void io_log_write(smrpg_bus_t *bus, uint32_t addr, uint8_t v) {
     if (slot >= 0 && slot < 0x400) {
         s_io_write_counts[slot]++;
     }
-    /* Still write to backing RAM so reads return what was written. */
     bus->ram[addr & (SMRPG_BUS_SIZE - 1)] = v;
-    if (!s_in_dma_dispatch) fuse_tick();
+    fuse_tick();
 }
 
 /* M2a: NMI/vblank stubs.
@@ -535,7 +536,7 @@ static void install_io_handlers(smrpg_bus_t *bus) {
 
 static void splash_init(void) {
     s_splash_buf = C2D_TextBufNew(2048);
-    C2D_TextParse(&s_splash_title, s_splash_buf, "SMRPG 3DS port -- M1v7");
+    C2D_TextParse(&s_splash_title, s_splash_buf, "SMRPG 3DS port -- M1v9");
     C2D_TextOptimize(&s_splash_title);
     C2D_TextParse(&s_splash_sub, s_splash_buf,
         "Boot path transpiled. Press A to run, START to exit.");
@@ -577,7 +578,7 @@ static void refresh_io_lines(void) {
         }
     }
     C2D_TextBufClear(s_splash_buf);
-    C2D_TextParse(&s_splash_title, s_splash_buf, "SMRPG 3DS port -- M1v7");
+    C2D_TextParse(&s_splash_title, s_splash_buf, "SMRPG 3DS port -- M1v9");
     C2D_TextOptimize(&s_splash_title);
     C2D_TextParse(&s_splash_sub, s_splash_buf,
         "Boot path transpiled. Press A to re-run, START to exit.");
