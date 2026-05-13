@@ -84,11 +84,12 @@ static int     s_boot_armed = 0;
 static uint32_t s_io_total = 0;
 static int     s_last_abort_was_fuse = 0;
 static int     s_last_abort_kind = 0;   /* 0=none, 1=IO fuse, 2=Fn fuse */
-/* M1v9: 5M was a debug-only choice from M1v5 (DMA exemption made
- * even 50M trip painfully slowly). With DMA back in the fuse, 5M
- * trips in ~1-2 sec on Azahar — fine for diagnosis. Bump back up
- * later when we want to see the boot run longer. */
-#define BOOT_FUSE_IO_LIMIT 5000000u
+/* M1w: M1v9's 5M trips just before the fade animation completes
+ * (76 DMA transfers, each ~64KB to $2100). 20M gives ~4x headroom
+ * so the fade can finish and the boot can reach whatever comes
+ * next. Still well below the 50M zone where the boot historically
+ * hit a hard crash. */
+#define BOOT_FUSE_IO_LIMIT 20000000u
 
 static inline void fuse_tick(void) {
     s_io_total++;
@@ -536,7 +537,7 @@ static void install_io_handlers(smrpg_bus_t *bus) {
 
 static void splash_init(void) {
     s_splash_buf = C2D_TextBufNew(2048);
-    C2D_TextParse(&s_splash_title, s_splash_buf, "SMRPG 3DS port -- M1v9");
+    C2D_TextParse(&s_splash_title, s_splash_buf, "SMRPG 3DS port -- M1w");
     C2D_TextOptimize(&s_splash_title);
     C2D_TextParse(&s_splash_sub, s_splash_buf,
         "Boot path transpiled. Press A to run, START to exit.");
@@ -578,7 +579,7 @@ static void refresh_io_lines(void) {
         }
     }
     C2D_TextBufClear(s_splash_buf);
-    C2D_TextParse(&s_splash_title, s_splash_buf, "SMRPG 3DS port -- M1v9");
+    C2D_TextParse(&s_splash_title, s_splash_buf, "SMRPG 3DS port -- M1w");
     C2D_TextOptimize(&s_splash_title);
     C2D_TextParse(&s_splash_sub, s_splash_buf,
         "Boot path transpiled. Press A to re-run, START to exit.");
