@@ -65,7 +65,7 @@ static C2D_Text     s_splash_sub;
 static C2D_Text     s_splash_hint;
 static C2D_Text     s_splash_status;
 static C2D_Text     s_splash_io[6];
-static char         s_status_buf[128];
+static char         s_status_buf[256];   /* widened in M1z for EXC info */
 static char         s_io_bufs[6][96];
 static int          s_boot_runs = 0;
 
@@ -83,11 +83,46 @@ static jmp_buf s_boot_abort_jmp;
 static int     s_boot_armed = 0;
 static uint32_t s_io_total = 0;
 static int     s_last_abort_was_fuse = 0;
-static int     s_last_abort_kind = 0;   /* 0=none, 1=IO fuse, 2=Fn fuse */
-/* M1y: revert M1w bump. 20M let the boot run far enough to hit the
- * latent crash we saw in M1v6/M1v7 (Azahar segfaults). 5M trips during
- * fade animation but stays safely before crash. */
-#define BOOT_FUSE_IO_LIMIT 5000000u
+static int     s_last_abort_kind = 0;   /* 0=none, 1=IO fuse, 2=Fn fuse, 3=ARM exception */
+
+/* M1z: ARM exception handler. The boot has historically hard-crashed
+ * Azahar whenever it ran past the fade animation. Install a handler
+ * that catches data-abort / prefetch-abort / undef-inst / VFP faults
+ * inside the boot, records what blew up, and longjmps back to the
+ * main loop so we see the crash details instead of losing the app. */
+typedef struct {
+    int  valid;
+    u32  type;
+    u32  fsr;
+    u32  far;
+    u32  pc;
+    u32  lr;
+    u32  sp;
+} smrpg_crash_info_t;
+static volatile smrpg_crash_info_t s_crash_info;
+static u8 s_exception_stack[0x1000] __attribute__((aligned(8)));
+
+static void smrpg_exception_handler(ERRF_ExceptionInfo *excep, CpuRegisters *regs) {
+    s_crash_info.valid = 1;
+    s_crash_info.type  = (u32)excep->type;
+    s_crash_info.fsr   = excep->fsr;
+    s_crash_info.far   = excep->far;
+    s_crash_info.pc    = regs->pc;
+    s_crash_info.lr    = regs->lr;
+    s_crash_info.sp    = regs->sp;
+    if (s_boot_armed) {
+        s_boot_armed = 0;
+        s_last_abort_was_fuse = 1;
+        s_last_abort_kind = 3;
+        longjmp(s_boot_abort_jmp, 1);
+    }
+    /* Fault outside boot run: nothing we can do gracefully, let it
+     * propagate to the OS exception screen. */
+}
+/* M1z: bump IO fuse back to 50M with the exception handler installed.
+ * Now the boot reaches the historical crash zone but the handler
+ * captures fault info before Azahar dies. */
+#define BOOT_FUSE_IO_LIMIT 50000000u
 
 static inline void fuse_tick(void) {
     s_io_total++;
@@ -539,7 +574,7 @@ static void install_io_handlers(smrpg_bus_t *bus) {
 
 static void splash_init(void) {
     s_splash_buf = C2D_TextBufNew(2048);
-    C2D_TextParse(&s_splash_title, s_splash_buf, "SMRPG 3DS port -- M1y");
+    C2D_TextParse(&s_splash_title, s_splash_buf, "SMRPG 3DS port -- M1z");
     C2D_TextOptimize(&s_splash_title);
     C2D_TextParse(&s_splash_sub, s_splash_buf,
         "Boot path transpiled. Press A to run, START to exit.");
@@ -581,7 +616,7 @@ static void refresh_io_lines(void) {
         }
     }
     C2D_TextBufClear(s_splash_buf);
-    C2D_TextParse(&s_splash_title, s_splash_buf, "SMRPG 3DS port -- M1y");
+    C2D_TextParse(&s_splash_title, s_splash_buf, "SMRPG 3DS port -- M1z");
     C2D_TextOptimize(&s_splash_title);
     C2D_TextParse(&s_splash_sub, s_splash_buf,
         "Boot path transpiled. Press A to re-run, START to exit.");
@@ -748,8 +783,9 @@ static void refresh_live_status(void) {
     const char *abort_label =
         s_last_abort_kind == 1 ? "IO" :
         s_last_abort_kind == 2 ? "FN" :
+        s_last_abort_kind == 3 ? "EXC" :
         (s_boot_runs ? "OK" : "-");
-    snprintf(s_status_buf, sizeof s_status_buf,
+    int len = snprintf(s_status_buf, sizeof s_status_buf,
         "B:%d %s Fn:%lu hot=%s x%lu C=%s x%lu DMA:%lu/%lu->%02X EOS:%lu",
         s_boot_runs,
         abort_label,
@@ -762,6 +798,14 @@ static void refresh_live_status(void) {
         (unsigned long)s_dma_bytes,
         (unsigned)s_last_dma_b_target,
         (unsigned long)s_decomp_eos_fires);
+    if (s_crash_info.valid && len > 0 && len < (int)sizeof s_status_buf) {
+        snprintf(s_status_buf + len, sizeof s_status_buf - len,
+            " | EXC t=%lu PC=%08lX FAR=%08lX FSR=%lX",
+            (unsigned long)s_crash_info.type,
+            (unsigned long)s_crash_info.pc,
+            (unsigned long)s_crash_info.far,
+            (unsigned long)s_crash_info.fsr);
+    }
     (void)c0_top_entry;
     (void)c0_top_hits;
     (void)ptr_20;
@@ -774,6 +818,13 @@ int main(int argc, char **argv) {
     (void)argc; (void)argv;
 
     gfxInitDefault();
+    /* M1z: install the ARM exception handler before any boot code can
+     * run. After this call any data-abort / prefetch-abort / undef-inst
+     * inside this thread invokes smrpg_exception_handler on its own
+     * stack, captures the fault, and longjmps to the boot's setjmp. */
+    threadOnException(smrpg_exception_handler,
+                      s_exception_stack + sizeof(s_exception_stack),
+                      NULL);
     /* M1p: mount the bundled romfs that the .3dsx/.cia carry. The full
      * SMRPG ROM ships inside romfs/smrpg.sfc (staged by tools/extract_rom
      * after SHA-256 validation), so we can fopen("romfs:/smrpg.sfc"). */
@@ -865,6 +916,7 @@ int main(int argc, char **argv) {
             s_last_dma_b_target = 0xFF;
             s_last_dma_count = 0;
             s_in_dma_dispatch = 0;
+            s_crash_info.valid = 0;
             s_boot_armed = 1;
             if (setjmp(s_boot_abort_jmp) == 0) {
                 cpu816_reset(&cpu);
