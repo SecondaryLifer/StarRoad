@@ -336,10 +336,11 @@ static void io_log_write(smrpg_bus_t *bus, uint32_t addr, uint8_t v) {
         s_io_write_counts[slot]++;
     }
     bus->ram[addr & (SMRPG_BUS_SIZE - 1)] = v;
-    /* M1x reverted: exempting $2100 DMA from the fuse let the boot reach
-     * the latent crash zone from M1v6/M1v7 and Azahar hard-crashed when
-     * the user pressed A. Until we find/fix that downstream bug, all IO
-     * writes count toward the fuse so the boot trips safely during fade. */
+    /* M2: re-add M1x's exemption now that the M1z exception handler
+     * can recover from any latent crash. MDMA-to-$2100 is the fade-
+     * brightness pattern and should not eat the budget. CPU-direct
+     * STA $2100 still counts. */
+    if (s_in_dma_dispatch && (addr & 0xFFFF) == 0x2100) return;
     fuse_tick();
 }
 
@@ -574,7 +575,7 @@ static void install_io_handlers(smrpg_bus_t *bus) {
 
 static void splash_init(void) {
     s_splash_buf = C2D_TextBufNew(2048);
-    C2D_TextParse(&s_splash_title, s_splash_buf, "SMRPG 3DS port -- M1z");
+    C2D_TextParse(&s_splash_title, s_splash_buf, "SMRPG 3DS port -- M2");
     C2D_TextOptimize(&s_splash_title);
     C2D_TextParse(&s_splash_sub, s_splash_buf,
         "Boot path transpiled. Press A to run, START to exit.");
@@ -616,7 +617,7 @@ static void refresh_io_lines(void) {
         }
     }
     C2D_TextBufClear(s_splash_buf);
-    C2D_TextParse(&s_splash_title, s_splash_buf, "SMRPG 3DS port -- M1z");
+    C2D_TextParse(&s_splash_title, s_splash_buf, "SMRPG 3DS port -- M2");
     C2D_TextOptimize(&s_splash_title);
     C2D_TextParse(&s_splash_sub, s_splash_buf,
         "Boot path transpiled. Press A to re-run, START to exit.");
