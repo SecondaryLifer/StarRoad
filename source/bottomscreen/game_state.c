@@ -11,7 +11,16 @@
  *   $7FF8B3 frog coins (16-bit)
  * The stat blocks were checked against the game's starting stats (Mario
  * Lv1 20 HP, Toadstool Lv9 50, Bowser Lv8 80, Geno Lv6 45, Mallow Lv2 20);
- * coins/FP come from the disassembly's RAM map. */
+ * coins/FP come from the disassembly's RAM map.
+ *
+ * SA-1 I-RAM ($3000-$37FF): $3030 room id (16-bit), $3032 party size,
+ * $3033+ party character ids. The battle setup at C2:9622 reads $3032
+ * (capped at 3) and then $3033,Y.
+ * $7E000B is the bank byte of the interrupt-handler jump at $7E0008:
+ * $C0 field/cutscene, $C2 battle, $C3 menu. */
+#define IRAM_ROOM  0x30
+#define IRAM_PARTY 0x32
+#define MODE_BANK  0x000B
 #define STATS   0x1F800
 #define STATS_N 0x14
 #define COINS   0x1F8AF
@@ -74,10 +83,17 @@ void game_state_read(snes_t *s, game_state_t *out) {
     out->count = 0;
     if (!w) return;
 
-    /* TODO(party): read the real party slots once their address is known;
-     * until then the panel shows Mario alone. */
-    if (!read_member(w, CHAR_MARIO, &out->member[0])) return;
-    out->count = 1;
+    const uint8_t *iram = snes_iram(s);
+    int n = iram[IRAM_PARTY];
+    if (n < 1 || n > 3) return;
+    for (int i = 0; i < n; i++) {
+        int id = iram[IRAM_PARTY + 1 + i];
+        if (id >= CHAR_COUNT || !read_member(w, id, &out->member[i])) return;
+    }
+    out->count = n;
+    out->room = (uint16_t)(iram[IRAM_ROOM] | (iram[IRAM_ROOM + 1] << 8));
+    out->in_battle = w[MODE_BANK] == 0xC2;
+    out->in_menu = w[MODE_BANK] == 0xC3;
 
     out->fp = w[FP];
     out->max_fp = w[MAX_FP];
@@ -91,5 +107,8 @@ void game_state_read(snes_t *s, game_state_t *out) {
     for (int i = 0; i < 16; i++) out->items[i] = (uint8_t)(0x60 + i);
     for (int i = 0; i < 9; i++) out->gear[i] = (uint8_t)(5 + i);
     out->member[0].weapon = 5;
+    out->count = 3;
+    out->member[1] = out->member[0]; out->member[1].id = CHAR_MALLOW;
+    out->member[2] = out->member[0]; out->member[2].id = CHAR_GENO; out->member[2].hp = 4;
 #endif
 }

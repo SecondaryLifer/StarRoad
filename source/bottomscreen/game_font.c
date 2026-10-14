@@ -1,8 +1,10 @@
 #include "game_font.h"
+#include "tex_util.h"
 
 #include <3ds.h>
 #include <citro3d.h>
 #include <math.h>
+#include <stdlib.h>
 #include <string.h>
 
 /* SMRPG (USA): 8x12 2bpp glyphs, rows stored as (plane 0, plane 1) byte
@@ -17,14 +19,21 @@
 #define FIRST_CODE      0x20
 #define NUM_CODES       0x80          /* 0x20..0x9F */
 
-#define ATLAS_W 128
-#define ATLAS_H 128
-#define CELLS_X (ATLAS_W / 8)         /* 16 glyphs per row, 8 rows of 12 px */
+/* The game's menus draw this font monospaced (8 px) with a 1 px dark
+ * outline around the strokes. The atlas holds each glyph twice in 10x14
+ * cells (glyph at +1,+1 so the outline fits): body on the left half,
+ * outline on the right half. */
+#define CELL_W  10
+#define CELL_H  (GAME_FONT_H + 2)
+#define CELLS_X 12                    /* 12 x 11 cells = 120 x 154 px */
+#define ATLAS_W 256
+#define ATLAS_H 256
+#define OUTLINE_X 128
+#define MONO_ADV 8
 
 static C3D_Tex s_tex;
 static bool    s_ok;
-static Tex3DS_SubTexture s_sub[NUM_CODES];
-static uint8_t s_adv[NUM_CODES];
+static Tex3DS_SubTexture s_body[NUM_CODES], s_line[NUM_CODES];
 
 static int code_for(unsigned char c) {
     switch (c) {
@@ -48,53 +57,45 @@ static int code_for(unsigned char c) {
 bool game_font_init(const uint8_t *rom, size_t size) {
     if (!rom || size < FONT_ROM_OFFSET + (FIRST_CODE + NUM_CODES) * GLYPH_BYTES) return false;
 
-    u32 *lin = (u32 *)linearAlloc(ATLAS_W * ATLAS_H * sizeof(u32));
+    u32 *lin = (u32 *)malloc(ATLAS_W * ATLAS_H * sizeof(u32));
     if (!lin) return false;
     memset(lin, 0, ATLAS_W * ATLAS_H * sizeof(u32));
 
     for (int i = 0; i < NUM_CODES; i++) {
         const uint8_t *g = rom + FONT_ROM_OFFSET + (size_t)(FIRST_CODE + i) * GLYPH_BYTES;
-        int cx = (i % CELLS_X) * 8, cy = (i / CELLS_X) * GAME_FONT_H;
-        int right = -1;
-        for (int y = 0; y < GAME_FONT_H; y++) {
+        int cx = (i % CELLS_X) * CELL_W, cy = (i / CELLS_X) * CELL_H;
+        uint8_t body[CELL_H][CELL_W] = {{0}};
+        for (int y = 0; y < GAME_FONT_H; y++)
             for (int x = 0; x < 8; x++) {
                 int c = ((g[2 * y] >> (7 - x)) & 1) | (((g[2 * y + 1] >> (7 - x)) & 1) << 1);
-                if (!c) continue;
-                /* RGBA8 texel 0xRRGGBBAA: white, colour 1 solid, 2/3 softer */
-                lin[(cy + y) * ATLAS_W + cx + x] = 0xFFFFFF00u | (c == 1 ? 0xFF : 0x90);
-                if (x > right) right = x;
+                body[y + 1][x + 1] = c != 0;
             }
-        }
-        s_adv[i] = (uint8_t)(right < 0 ? 4 : right + 2);
-        Tex3DS_SubTexture *s = &s_sub[i];
-        s->width = 8;
-        s->height = GAME_FONT_H;
-        s->left = (float)cx / ATLAS_W;
-        s->right = (float)(cx + 8) / ATLAS_W;
-        s->top = 1.0f - (float)cy / ATLAS_H;
-        s->bottom = 1.0f - (float)(cy + GAME_FONT_H) / ATLAS_H;
+        for (int y = 0; y < CELL_H; y++)
+            for (int x = 0; x < CELL_W; x++) {
+                if (body[y][x]) {
+                    lin[(cy + y) * ATLAS_W + cx + x] = 0xFFFFFFFFu;
+                    continue;
+                }
+                bool edge = false;
+                for (int dy = -1; dy <= 1 && !edge; dy++)
+                    for (int dx = -1; dx <= 1 && !edge; dx++) {
+                        int yy = y + dy, xx = x + dx;
+                        edge = yy >= 0 && yy < CELL_H && xx >= 0 && xx < CELL_W && body[yy][xx];
+                    }
+                if (edge) lin[(cy + y) * ATLAS_W + OUTLINE_X + cx + x] = 0xFFFFFFFFu;
+            }
+        tex_sub(&s_body[i], cx, cy, CELL_W, CELL_H, ATLAS_W, ATLAS_H);
+        tex_sub(&s_line[i], OUTLINE_X + cx, cy, CELL_W, CELL_H, ATLAS_W, ATLAS_H);
     }
 
     if (!C3D_TexInit(&s_tex, ATLAS_W, ATLAS_H, GPU_RGBA8)) {
-        linearFree(lin);
+        free(lin);
         return false;
     }
     C3D_TexSetFilter(&s_tex, GPU_NEAREST, GPU_NEAREST);
     C3D_TexSetWrap(&s_tex, GPU_CLAMP_TO_EDGE, GPU_CLAMP_TO_EDGE);
-    /* Swizzle by hand: 8x8 tiles, Morton order inside a tile. Image row 0
-     * is stored first and samples at t = 1.0 (checked in Azahar). */
-    u32 *dst = (u32 *)s_tex.data;
-    for (int y = 0; y < ATLAS_H; y++) {
-        int v = y;
-        for (int x = 0; x < ATLAS_W; x++) {
-            unsigned tile = (unsigned)((v >> 3) * (ATLAS_W >> 3) + (x >> 3));
-            unsigned m = (x & 1) | ((v & 1) << 1) | ((x & 2) << 1) |
-                         ((v & 2) << 2) | ((x & 4) << 2) | ((v & 4) << 3);
-            dst[tile * 64 + m] = lin[y * ATLAS_W + x];
-        }
-    }
-    GSPGPU_FlushDataCache(s_tex.data, s_tex.size);
-    linearFree(lin);
+    tex_upload_rgba8(&s_tex, lin, ATLAS_W, ATLAS_H);
+    free(lin);
     s_ok = true;
     return true;
 }
@@ -106,43 +107,35 @@ void game_font_fini(void) {
 
 bool game_font_ok(void) { return s_ok; }
 
-static int adv(int code) {
-    return (code >= FIRST_CODE && code < FIRST_CODE + NUM_CODES) ? s_adv[code - FIRST_CODE] : 4;
-}
+static int adv(int code) { (void)code; return MONO_ADV; }
 
-/* Draw one glyph by font code; returns its advance. */
-static int glyph(int code, float x, float y, float scale, const C2D_ImageTint *tint) {
-    if (code > FIRST_CODE && code < FIRST_CODE + NUM_CODES) {
-        C2D_Image img = { &s_tex, &s_sub[code - FIRST_CODE] };
-        C2D_DrawImageAt(img, x, y, 0.5f, tint, scale, scale);
+static void glyphs(const uint8_t *codes, int n, float x, float y, float scale,
+                   const Tex3DS_SubTexture *subs, u32 color) {
+    C2D_ImageTint tint;
+    C2D_PlainImageTint(&tint, color, 1.0f);
+    for (int i = 0; i < n; i++, x += MONO_ADV * scale) {
+        int c = codes[i];
+        if (c <= FIRST_CODE || c >= FIRST_CODE + NUM_CODES) continue;
+        C2D_Image img = { &s_tex, &subs[c - FIRST_CODE] };
+        C2D_DrawImageAt(img, x - scale, y - scale, 0.5f, &tint, scale, scale);
     }
-    return adv(code);
 }
 
 int game_font_codes_width(const uint8_t *codes, int n) {
-    int w = 0;
-    for (int i = 0; i < n; i++) w += adv(codes[i]);
-    return w;
+    (void)codes;
+    return n * MONO_ADV;
 }
 
 int game_font_draw_codes(const uint8_t *codes, int n, float x, float y, float scale,
-                         u32 color, u32 shadow) {
+                         u32 color, u32 outline) {
     if (!s_ok || !codes) return 0;
     /* Whole pixels only: at a half-pixel position nearest sampling picks up
-     * a column of the neighbouring glyph in the atlas. */
+     * a column of the neighbouring cell in the atlas. */
     x = floorf(x + 0.5f);
     y = floorf(y + 0.5f);
-    C2D_ImageTint tint;
-    float pen;
-    if (shadow) {
-        C2D_PlainImageTint(&tint, shadow, 1.0f);
-        pen = x + scale;
-        for (int i = 0; i < n; i++) pen += glyph(codes[i], pen, y + scale, scale, &tint) * scale;
-    }
-    C2D_PlainImageTint(&tint, color, 1.0f);
-    pen = x;
-    for (int i = 0; i < n; i++) pen += glyph(codes[i], pen, y, scale, &tint) * scale;
-    return (int)(pen - x);
+    if (outline) glyphs(codes, n, x, y, scale, s_line, outline);
+    glyphs(codes, n, x, y, scale, s_body, color);
+    return (int)(n * MONO_ADV * scale);
 }
 
 int game_font_width(const char *str) {
@@ -151,11 +144,11 @@ int game_font_width(const char *str) {
     return w;
 }
 
-int game_font_draw(const char *str, float x, float y, float scale, u32 color, u32 shadow) {
+int game_font_draw(const char *str, float x, float y, float scale, u32 color, u32 outline) {
     if (!s_ok || !str) return 0;
     uint8_t codes[96];
     int n = 0;
     for (const unsigned char *p = (const unsigned char *)str; *p && n < (int)sizeof codes; p++)
         codes[n++] = (uint8_t)code_for(*p);
-    return game_font_draw_codes(codes, n, x, y, scale, color, shadow);
+    return game_font_draw_codes(codes, n, x, y, scale, color, outline);
 }

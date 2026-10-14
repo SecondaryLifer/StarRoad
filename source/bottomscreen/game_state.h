@@ -24,7 +24,9 @@ typedef struct {
 
 typedef struct {
     bool        valid;        /* false before a file is loaded (title, intro) */
-    int         count;
+    bool        in_battle, in_menu;
+    uint16_t    room;
+    int         count;        /* party size, 1-3 */
     gs_member_t member[3];
     uint8_t     fp, max_fp;
     uint16_t    coins, frog_coins;

@@ -843,4 +843,8 @@ uint8_t *snes_sram(snes_t *s) { return s->bwram; }
 size_t snes_sram_size(const snes_t *s) { return s->bwram_size; }
 uint8_t *snes_wram(snes_t *s) { return s->wram; }
 const uint8_t *snes_vram(const snes_t *s) { return (const uint8_t *)s->ppu.vram; }
+const uint8_t *snes_iram(const snes_t *s) { return s->iram; }
+const uint16_t *snes_cgram(const snes_t *s) { return s->ppu.cgram; }
+const uint8_t *snes_oam(const snes_t *s) { return s->ppu.oam; }
+uint8_t snes_obsel(const snes_t *s) { return s->ppu.obsel; }
 uint64_t snes_frame_count(const snes_t *s) { return s->frames; }

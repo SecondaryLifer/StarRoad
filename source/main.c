@@ -18,6 +18,7 @@
 
 #include "bottomscreen/game_font.h"
 #include "bottomscreen/game_state.h"
+#include "bottomscreen/portraits.h"
 #include "bottomscreen/ui.h"
 #include "core/snes.h"
 #include "platform/audio.h"
@@ -90,6 +91,7 @@ static snes_t *boot_core(const char **err) {
     /* The core keeps its own copy; take the menu font before freeing. */
     if (!game_font_init(rom, rom_size)) dbg_log("[main] game font not decoded");
     game_state_init_rom(rom, rom_size);
+    portraits_init(rom, rom_size);
     free(rom);
     snes_reset(s);
     return s;
@@ -107,7 +109,7 @@ int main(int argc, char **argv) {
     if (R_FAILED(rfs)) dbg_log("[main] romfsInit failed 0x%08lx", (unsigned long)rfs);
 
     C3D_Init(C3D_DEFAULT_CMDBUF_SIZE);
-    C2D_Init(C2D_DEFAULT_MAX_OBJECTS);
+    C2D_Init(C2D_DEFAULT_MAX_OBJECTS * 2);   /* the bottom-screen frames are many small rects */
     C2D_Prepare();
     C3D_RenderTarget *top    = C2D_CreateScreenTarget(GFX_TOP, GFX_LEFT);
     C3D_RenderTarget *bottom = C2D_CreateScreenTarget(GFX_BOTTOM, GFX_LEFT);
@@ -163,6 +165,7 @@ int main(int argc, char **argv) {
             st.frame = frame;
             save_tick(snes, frame);
             game_state_read(snes, &gs);
+            portraits_capture(snes, &gs);
         }
 
         C3D_FrameBegin(C3D_FRAME_SYNCDRAW);
@@ -220,6 +223,7 @@ int main(int argc, char **argv) {
         snes_destroy(snes);
     }
     ui_fini();
+    portraits_fini();
     game_font_fini();
     audio_fini();
     video_fini();

@@ -100,6 +100,12 @@ void snes_profile(snes_t *s, snes_profile_t *out);
 /* Debug/test access. */
 uint8_t       *snes_wram(snes_t *s);       /* 128 KB */
 const uint8_t *snes_vram(const snes_t *s); /* 64 KB */
+/* Read-only views of the CPU-side state, valid between snes_run_frame
+ * calls (the deferred renderer works on its own copy). */
+const uint8_t  *snes_iram(const snes_t *s);  /* SA-1 I-RAM, 2 KB at $3000 */
+const uint16_t *snes_cgram(const snes_t *s); /* 256 BGR555 colours */
+const uint8_t  *snes_oam(const snes_t *s);   /* 544 bytes */
+uint8_t         snes_obsel(const snes_t *s); /* $2101 */
 uint64_t       snes_frame_count(const snes_t *s);
 
 #ifdef __cplusplus
