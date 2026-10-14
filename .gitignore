@@ -28,3 +28,6 @@ source/game/generated/*
 .idea/
 *.swp
 .DS_Store
+
+# Local caches: reference cores, test vectors, run output
+.cache/

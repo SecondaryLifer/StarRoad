@@ -18,13 +18,27 @@ include $(DEVKITARM)/3ds_rules
 
 TARGET   := SuperMarioRPG
 BUILD    := build
-SOURCES  := source source/bottomscreen source/game/generated
+
+# STUB_CORE=1 swaps the real SNES runtime (source/core/) for a test-pattern
+# stub implementing the same snes.h, so the frontend can be built and run in
+# Azahar while the core is in flux. Objects of both variants share build/;
+# a stamp file forces a relink whenever the variant changes.
+STUB_CORE ?= 0
+ifeq ($(STUB_CORE),1)
+  CORE_DIR     := tools/azahar/stubcore
+  CORE_VARIANT := stub
+else
+  CORE_DIR     := source/core
+  CORE_VARIANT := core
+endif
+
+SOURCES  := source source/platform source/bottomscreen $(CORE_DIR)
 DATA     := data
-INCLUDES := include source/game/generated
+INCLUDES := include source
 ROMFS    := romfs
 
-APP_TITLE       := SMRPG 3DS Port
-APP_DESCRIPTION := Native 3DS port of Super Mario RPG (M0 splash)
+APP_TITLE       := SMRPG 3DS
+APP_DESCRIPTION := Super Mario RPG on a native SNES+SA-1 runtime
 APP_AUTHOR      := nekomian
 
 # Use devkitPro's default icon for now -- swap in a real 48x48 icon.png later
@@ -33,10 +47,10 @@ APP_ICON        := $(DEVKITPRO)/libctru/default_icon.png
 
 ARCH := -march=armv6k -mtune=mpcore -mfloat-abi=hard -mtp=soft
 
-CFLAGS := -g -Wall -O2 -mword-relocations -ffunction-sections $(ARCH)
+CFLAGS := -g -Wall -O2 -std=gnu11 -mword-relocations -ffunction-sections $(ARCH)
 CFLAGS += $(INCLUDE) -D__3DS__
 
-CXXFLAGS := $(CFLAGS) -fno-rtti -fno-exceptions -std=gnu++11
+CXXFLAGS := $(filter-out -std=gnu11,$(CFLAGS)) -fno-rtti -fno-exceptions -std=gnu++11
 ASFLAGS  := -g $(ARCH)
 LDFLAGS   = -specs=3dsx.specs -g $(ARCH) -Wl,-Map,$(notdir $*.map)
 
@@ -77,6 +91,7 @@ endif
 # so the host-side .cia packaging can consume it).
 export _3DSXFLAGS += --smdh=$(CURDIR)/$(TARGET).smdh
 export APP_TITLE APP_DESCRIPTION APP_AUTHOR APP_ICON
+export VARIANT_STAMP := $(CURDIR)/$(BUILD)/core_variant.stamp
 
 .PHONY: $(BUILD) clean all
 
@@ -84,6 +99,8 @@ all: $(BUILD)
 
 $(BUILD):
 	@[ -d $@ ] || mkdir -p $@
+	@echo "[devkit] core variant: $(CORE_VARIANT) ($(CORE_DIR))"
+	@echo $(CORE_VARIANT) | cmp -s - $(VARIANT_STAMP) || echo $(CORE_VARIANT) > $(VARIANT_STAMP)
 	@$(MAKE) --no-print-directory -C $(BUILD) -f $(CURDIR)/Makefile.devkit
 
 clean:
@@ -95,7 +112,7 @@ else
 DEPENDS := $(OFILES:.o=.d)
 
 $(OUTPUT).3dsx	:	$(OUTPUT).elf $(OUTPUT).smdh
-$(OUTPUT).elf	:	$(OFILES)
+$(OUTPUT).elf	:	$(OFILES) $(VARIANT_STAMP)
 
 -include $(DEPENDS)
 

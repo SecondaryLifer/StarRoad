@@ -2,7 +2,7 @@
 # SMRPG 3DS port -- top-level (host) orchestration.
 #
 # Coordinates three phases:
-#   1. Host-side asset extraction + 65c816 -> C transpilation (Python venv).
+#   1. Host-side asset extraction (Python venv): stages romfs/smrpg.sfc.
 #   2. Cross-compile (Makefile.devkit). Runs natively if devkitPro is on the
 #      host PATH; otherwise re-invokes itself inside the devkitpro/devkitarm
 #      Docker container.
@@ -10,11 +10,13 @@
 #      paru -S projectctr-makerom-bin bannertool-git).
 #
 # Targets:
-#   make            # full build: extract + transpile + cross-compile + cia
+#   make            # full build: extract + cross-compile + cia
+#   make STUB_CORE=1  # same, but link the test-pattern stub core
+#                     # (tools/azahar/stubcore) instead of source/core
 #   make 3dsx       # just the .3dsx (skip .cia)
 #   make cia        # package .cia (assumes .elf and .smdh exist)
 #   make assets     # re-extract assets only
-#   make transpile  # regenerate C from disassembly only
+#   make transpile  # legacy: regenerate C from disassembly (not linked)
 #   make clean      # remove all build artefacts
 #---------------------------------------------------------------------------------
 
@@ -46,13 +48,15 @@ BANNER_BIN := $(TOPDIR)/build/banner.bin
 # Cross-compile dispatch
 #---------------------------------------------------------------------------------
 DEVKIT_IMAGE := devkitpro/devkitarm:latest
+STUB_CORE    ?= 0
+NPROC        := $(shell nproc 2>/dev/null || echo 4)
 
 # Decide how to run Makefile.devkit. If arm-none-eabi-gcc is on PATH, run it
 # directly. Otherwise wrap it in `docker run` against the official image.
 HAS_DEVKIT := $(shell command -v arm-none-eabi-gcc 2>/dev/null)
 
 ifneq ($(HAS_DEVKIT),)
-  DEVKIT_INVOKE := $(MAKE) -f Makefile.devkit
+  DEVKIT_INVOKE := $(MAKE) -f Makefile.devkit STUB_CORE=$(STUB_CORE)
 else
   # Pass host UID/GID so build artefacts end up owned by the user, not root.
   DEVKIT_INVOKE := docker run --rm \
@@ -60,14 +64,14 @@ else
       -v "$(TOPDIR)":/work -w /work \
       -e HOME=/tmp \
       $(DEVKIT_IMAGE) \
-      bash -c 'export PATH=$$DEVKITARM/bin:$$PATH && make -f Makefile.devkit'
+      bash -c 'export PATH=$$DEVKITARM/bin:$$PATH && make -j$(NPROC) -f Makefile.devkit STUB_CORE=$(STUB_CORE)'
 endif
 
 .PHONY: all 3dsx cia assets transpile xcompile clean
 
-all: assets transpile xcompile cia
+all: assets xcompile cia
 
-3dsx: assets transpile xcompile
+3dsx: assets xcompile
 
 assets:
 	@echo "[extract] $(ROM) -> $(ROMFS_DIR)"
@@ -84,7 +88,7 @@ transpile:
 	    --bulk $(TRANSPILE_ENTRY) \
 	    --out-dir $(GENDIR)
 
-xcompile: transpile
+xcompile:
 	@echo "[xcompile] $(if $(HAS_DEVKIT),host devkitPro,Docker $(DEVKIT_IMAGE))"
 	@$(DEVKIT_INVOKE)
 

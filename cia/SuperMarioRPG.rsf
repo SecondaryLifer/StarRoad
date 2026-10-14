@@ -45,6 +45,14 @@ AccessControlInfo:
     - CreateSeed
     - UseCardSpi
 
+  # DSP shared RAM must be mapped read/write for ndsp (audio); without it
+  # every ndsp access is an unmapped access in the .cia build (the .3dsx
+  # loader maps it implicitly). VRAM read-only, as in the stock template.
+  IORegisterMapping:
+    - 1ff00000-1ff7ffff   # DSP memory
+  MemoryMapping:
+    - 1f000000-1f5fffff:r # VRAM
+
   IdealProcessor                : 0
   AffinityMask                  : 1
 
@@ -71,10 +79,9 @@ AccessControlInfo:
   CpuSpeed                      : 804MHz
   EnableL2Cache                 : true
 
-  # Minimum service whitelist for the M0 splash: APT mainloop, GFX (citro3d
-  # / citro2d need GPU + LCD), HID input, FS for romfs, plus the few extras
-  # libctru's init touches. M1+ may extend this list (audio, IR, etc.) as
-  # needed. Cap is 34 entries.
+  # Service whitelist: APT mainloop, GFX (citro3d / citro2d need GPU +
+  # LCD), HID input, FS for romfs + sdmc saves, DSP for ndsp audio, plus the
+  # few extras libctru's init touches. Cap is 34 entries.
   ServiceAccessControl:
     - APT:U
     - ac:u
