@@ -5,7 +5,7 @@
  *
  * Same options as tools/oracle so runs can be diffed against bsnes:
  * -e N dumps frame_NNNNNN.ppm every N frames (and the last one), -m adds
- * wram/vram/sram dumps, -i reads "<frame> <hexmask>" pad lines (SNES_PAD_*
+ * wram/vram/sram dumps, -C adds cgram/oam/SA-1 iram dumps, -i reads "<frame> <hexmask>" pad lines (SNES_PAD_*
  * layout, i.e. libretro-independent; see tools/oracle for the conversion).
  */
 #include "snes.h"
@@ -85,7 +85,7 @@ int main(int argc, char **argv) {
     }
     long frames = 600, every = 0, start = 0;
     const char *outdir = ".", *script = NULL, *audio_path = NULL;
-    int dump_mem = 0, quiet = 0, dump_regs = 0;
+    int dump_mem = 0, quiet = 0, dump_regs = 0, dump_cg = 0;
     long wlo = -1, whi = -1;
     int deferred = 0;
     for (int i = 2; i < argc; i++) {
@@ -98,6 +98,7 @@ int main(int argc, char **argv) {
         else if (!strcmp(argv[i], "-s") && i + 1 < argc) start = atol(argv[++i]);
         else if (!strcmp(argv[i], "-q")) quiet = 1;
         else if (!strcmp(argv[i], "-r")) dump_regs = 1;
+        else if (!strcmp(argv[i], "-C")) dump_cg = 1;
         else if (!strcmp(argv[i], "-D")) deferred = 1;
         else if (!strcmp(argv[i], "-t") && i + 1 < argc) g_trace_frame = atol(argv[++i]);
         else if (!strcmp(argv[i], "-b") && i + 1 < argc) g_break = strtol(argv[++i], NULL, 16);
@@ -166,6 +167,14 @@ int main(int argc, char **argv) {
                 dump_bin(path, snes_vram(s), 0x10000);
                 snprintf(path, sizeof path, "%s/sram_%06ld.bin", outdir, fr);
                 dump_bin(path, snes_sram(s), snes_sram_size(s));
+            }
+            if (dump_cg) {   /* CGRAM (256 x BGR555, little-endian) + OAM (544 bytes) */
+                snprintf(path, sizeof path, "%s/cgram_%06ld.bin", outdir, fr);
+                dump_bin(path, s->ppu.cgram, sizeof s->ppu.cgram);
+                snprintf(path, sizeof path, "%s/oam_%06ld.bin", outdir, fr);
+                dump_bin(path, s->ppu.oam, sizeof s->ppu.oam);
+                snprintf(path, sizeof path, "%s/iram_%06ld.bin", outdir, fr);
+                dump_bin(path, s->iram, 0x800);
             }
             if (dump_regs) {
                 const ppu_t *p = &s->ppu;
