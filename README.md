@@ -8,6 +8,13 @@ A long-running effort to port *Super Mario RPG: Legend of the Seven Stars* (USA,
 
 A portable C runtime for this one cartridge (SNES CPU + SA-1 + PPU + SPC700/DSP), tuned for the New 3DS: the PPU renders on core 2 while core 0 runs the two 65c816 CPUs and the APU, and polling loops on either CPU sleep instead of spinning. The 65c816-to-C static recompiler from M1 (`tools/transpile_65c816.py`) is kept as the planned accelerator for hot routines on top of the interpreter (design spec §5.7).
 
+## Installing on a 3DS over Wi-Fi
+
+`tools/serve_cia.sh` serves `SuperMarioRPG.cia` on the LAN (port 8642) and
+prints a QR code. In FBI: Remote Install -> Scan QR Code. Only the .cia is
+served, from `.cache/serve-cia/`. The .cia has your ROM inside it, so keep
+this on your own network.
+
 ## Running it in Azahar
 
 Install `SuperMarioRPG.cia` (or load the `.3dsx`). Azahar emulates the 3DS CPU at 268 MHz by default, which is slower than a New 3DS, so raise **CPU Clock Speed** in Azahar's settings to 300% for full speed. Enable "New 3DS mode" too: the renderer thread needs the New 3DS's second application core and otherwise falls back to rendering inline.
