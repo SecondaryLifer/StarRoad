@@ -15,6 +15,17 @@ static uint32_t s_last_seen;       /* checksum seen at the previous check */
 static int      s_stable;          /* consecutive checks with same sum */
 static unsigned s_writes;
 
+/* SMRPG keeps its four save slots in BW-RAM $0000-$1FFF; everything above
+ * is scratch memory that changes every frame (measured over a full intro +
+ * gameplay run: $0000-$1FFF never changed). Only changes in the slot area
+ * trigger a write, so the SD card is touched when the player saves. The
+ * whole BW-RAM is still written, like a normal emulator .srm. */
+#define SAVE_SLOTS_SIZE 0x2000
+
+static size_t watched_size(size_t size) {
+    return size < SAVE_SLOTS_SIZE ? size : SAVE_SLOTS_SIZE;
+}
+
 static uint32_t fnv1a(const uint8_t *p, size_t n) {
     uint32_t h = 2166136261u;
     for (size_t i = 0; i < n; i++) { h ^= p[i]; h *= 16777619u; }
@@ -34,7 +45,7 @@ void save_load(snes_t *s) {
     } else {
         dbg_log("[save] no " SAVE_PATH " (fresh start)");
     }
-    s_written_sum = s_last_seen = fnv1a(sram, size);
+    s_written_sum = s_last_seen = fnv1a(sram, watched_size(size));
     s_stable = 0;
 }
 
@@ -68,7 +79,7 @@ void save_tick(snes_t *s, uint64_t frame) {
     uint8_t *sram = snes_sram(s);
     size_t size = snes_sram_size(s);
     if (!sram || size == 0) return;
-    uint32_t sum = fnv1a(sram, size);
+    uint32_t sum = fnv1a(sram, watched_size(size));
     if (sum == s_last_seen) s_stable++;
     else s_stable = 0;
     s_last_seen = sum;
@@ -81,7 +92,7 @@ void save_flush(snes_t *s) {
     uint8_t *sram = snes_sram(s);
     size_t size = snes_sram_size(s);
     if (!sram || size == 0) return;
-    uint32_t sum = fnv1a(sram, size);
+    uint32_t sum = fnv1a(sram, watched_size(size));
     if (sum != s_written_sum) write_now(s, sum);
 }
 
