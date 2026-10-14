@@ -2,6 +2,7 @@
 
 #include <3ds.h>
 #include <citro3d.h>
+#include <math.h>
 #include <string.h>
 
 /* SMRPG (USA): 8x12 2bpp glyphs, rows stored as (plane 0, plane 1) byte
@@ -105,30 +106,56 @@ void game_font_fini(void) {
 
 bool game_font_ok(void) { return s_ok; }
 
-int game_font_width(const char *str) {
+static int adv(int code) {
+    return (code >= FIRST_CODE && code < FIRST_CODE + NUM_CODES) ? s_adv[code - FIRST_CODE] : 4;
+}
+
+/* Draw one glyph by font code; returns its advance. */
+static int glyph(int code, float x, float y, float scale, const C2D_ImageTint *tint) {
+    if (code > FIRST_CODE && code < FIRST_CODE + NUM_CODES) {
+        C2D_Image img = { &s_tex, &s_sub[code - FIRST_CODE] };
+        C2D_DrawImageAt(img, x, y, 0.5f, tint, scale, scale);
+    }
+    return adv(code);
+}
+
+int game_font_codes_width(const uint8_t *codes, int n) {
     int w = 0;
-    for (const unsigned char *p = (const unsigned char *)str; *p; p++)
-        w += s_adv[code_for(*p) - FIRST_CODE];
+    for (int i = 0; i < n; i++) w += adv(codes[i]);
     return w;
 }
 
-static int draw_run(const char *str, float x, float y, float scale, u32 color) {
+int game_font_draw_codes(const uint8_t *codes, int n, float x, float y, float scale,
+                         u32 color, u32 shadow) {
+    if (!s_ok || !codes) return 0;
+    /* Whole pixels only: at a half-pixel position nearest sampling picks up
+     * a column of the neighbouring glyph in the atlas. */
+    x = floorf(x + 0.5f);
+    y = floorf(y + 0.5f);
     C2D_ImageTint tint;
-    C2D_PlainImageTint(&tint, color, 1.0f);
-    float pen = x;
-    for (const unsigned char *p = (const unsigned char *)str; *p; p++) {
-        int i = code_for(*p) - FIRST_CODE;
-        if (*p != ' ') {
-            C2D_Image img = { &s_tex, &s_sub[i] };
-            C2D_DrawImageAt(img, pen, y, 0.5f, &tint, scale, scale);
-        }
-        pen += s_adv[i] * scale;
+    float pen;
+    if (shadow) {
+        C2D_PlainImageTint(&tint, shadow, 1.0f);
+        pen = x + scale;
+        for (int i = 0; i < n; i++) pen += glyph(codes[i], pen, y + scale, scale, &tint) * scale;
     }
+    C2D_PlainImageTint(&tint, color, 1.0f);
+    pen = x;
+    for (int i = 0; i < n; i++) pen += glyph(codes[i], pen, y, scale, &tint) * scale;
     return (int)(pen - x);
+}
+
+int game_font_width(const char *str) {
+    int w = 0;
+    for (const unsigned char *p = (const unsigned char *)str; *p; p++) w += adv(code_for(*p));
+    return w;
 }
 
 int game_font_draw(const char *str, float x, float y, float scale, u32 color, u32 shadow) {
     if (!s_ok || !str) return 0;
-    if (shadow) draw_run(str, x + scale, y + scale, scale, shadow);
-    return draw_run(str, x, y, scale, color);
+    uint8_t codes[96];
+    int n = 0;
+    for (const unsigned char *p = (const unsigned char *)str; *p && n < (int)sizeof codes; p++)
+        codes[n++] = (uint8_t)code_for(*p);
+    return game_font_draw_codes(codes, n, x, y, scale, color, shadow);
 }

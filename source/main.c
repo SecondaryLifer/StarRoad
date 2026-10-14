@@ -89,6 +89,7 @@ static snes_t *boot_core(const char **err) {
     }
     /* The core keeps its own copy; take the menu font before freeing. */
     if (!game_font_init(rom, rom_size)) dbg_log("[main] game font not decoded");
+    game_state_init_rom(rom, rom_size);
     free(rom);
     snes_reset(s);
     return s;

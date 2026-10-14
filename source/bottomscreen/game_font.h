@@ -21,6 +21,12 @@ bool game_font_init(const uint8_t *rom, size_t size);
 void game_font_fini(void);
 bool game_font_ok(void);
 
+/* Raw font codes (as the game stores text, e.g. item names with their
+ * icon byte in front). Trailing spaces are not trimmed. */
+int game_font_codes_width(const uint8_t *codes, int n);
+int game_font_draw_codes(const uint8_t *codes, int n, float x, float y, float scale,
+                         u32 color, u32 shadow);
+
 /* Width in pixels of str at scale 1. */
 int game_font_width(const char *str);
 

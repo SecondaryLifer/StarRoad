@@ -12,9 +12,10 @@
 #define TAB_Y 212
 #define TAB_H (SCR_H - TAB_Y)
 
-enum { PAGE_PARTY, PAGE_SETTINGS, PAGE_INFO, PAGE_COUNT };
-static const char *const k_tabs[PAGE_COUNT] = { "Party", "Settings", "Info" };
+enum { PAGE_PARTY, PAGE_ITEMS, PAGE_SETTINGS, PAGE_INFO, PAGE_COUNT };
+static const char *const k_tabs[PAGE_COUNT] = { "Party", "Items", "Settings", "Info" };
 static int s_page = PAGE_PARTY;
+static bool s_show_gear;        /* Items page: false = items, true = equipment */
 
 /* Settings rows (PAGE_SETTINGS), top to bottom. */
 enum { SET_SCREEN, SET_FPS, SET_COUNT };
@@ -96,6 +97,13 @@ static void text_center(const char *s, float cx, float y, u32 c) {
     text(s, cx - text_w(s) / 2.0f, y, c);
 }
 
+/* An item name as the game draws it: icon glyph, then the name. */
+static void item(int id, float x, float y, u32 c) {
+    const uint8_t *codes;
+    int n = game_state_item_name(id, &codes);
+    if (n > 0 && game_font_ok()) game_font_draw_codes(codes, n, x, y, 1.0f, c, COL_SHADOW);
+}
+
 /* ---- pages ---------------------------------------------------------- */
 
 static void draw_party(const game_state_t *gs) {
@@ -113,6 +121,7 @@ static void draw_party(const game_state_t *gs) {
         const gs_member_t *m = &gs->member[i];
         window(8, y, 304, 42, true);
         text(game_state_char_name(m->id), 18, y + 7, COL_TEXT);
+        if (m->weapon != GS_NONE) item(m->weapon, 110, y + 7, COL_DIM);
         snprintf(s, sizeof s, "%u", (unsigned)m->level);
         text_right(s, 300, y + 7, COL_TEXT);
         text_right("Lv", 300 - text_w(s) - 4, y + 7, COL_LABEL);
@@ -137,6 +146,29 @@ static void draw_party(const game_state_t *gs) {
     snprintf(s, sizeof s, "%u", (unsigned)gs->frog_coins);
     text_right(s, 300, 188, COL_TEXT);
     text_right("Frog Coins", 300 - text_w(s) - 6, 188, COL_LABEL);
+}
+
+
+static void draw_items(const game_state_t *gs) {
+    if (!gs->valid) {
+        draw_party(gs);
+        return;
+    }
+    /* Two sub-tabs in the page header: tap to switch. */
+    text_right("Equipment", 310, 6, s_show_gear ? COL_TEXT : COL_DIM);
+    text_right("Items", 310 - text_w("Equipment") - 12, 6, s_show_gear ? COL_DIM : COL_TEXT);
+
+    const uint8_t *list = s_show_gear ? gs->gear : gs->items;
+    int n = s_show_gear ? GS_GEAR : GS_ITEMS;
+    window(8, 22, 304, 186, true);
+    int shown = 0;
+    for (int i = 0; i < n; i++) {
+        if (list[i] == GS_NONE) continue;
+        float x = (shown & 1) ? 162 : 18, y = 30 + (shown >> 1) * 12;
+        item(list[i], x, y, COL_TEXT);
+        shown++;
+    }
+    if (!shown) text_center(s_show_gear ? "No spare equipment." : "No items.", SCR_W / 2.0f, 104, COL_DIM);
 }
 
 static const char *setting_value(int row) {
@@ -200,6 +232,10 @@ void ui_tap(int x, int y) {
         if (p >= 0 && p < PAGE_COUNT) s_page = p;
         return;
     }
+    if (s_page == PAGE_ITEMS) {
+        if (y < 20) s_show_gear = x >= 310 - game_font_width("Equipment") - 6;
+        return;
+    }
     if (s_page != PAGE_SETTINGS || y < SET_Y0) return;
     int row = (y - SET_Y0) / SET_ROW;
     switch (row) {
@@ -218,13 +254,14 @@ void ui_draw(C3D_RenderTarget *bottom, const game_state_t *gs, const ui_stats_t 
     C2D_DrawRectangle(0, 0, 0.5f, SCR_W, SCR_H, COL_BG_TOP, COL_BG_TOP, COL_BG_BOT, COL_BG_BOT);
 
     text(k_tabs[s_page], 10, 6, COL_LABEL);
-    if (g_settings.show_fps) {
+    if (g_settings.show_fps && s_page != PAGE_ITEMS) {
         snprintf(s, sizeof s, "%.1f fps", (double)st->fps);
         text_right(s, 310, 6, COL_TEXT);
     }
 
     switch (s_page) {
     case PAGE_PARTY:    draw_party(gs); break;
+    case PAGE_ITEMS:    draw_items(gs); break;
     case PAGE_SETTINGS: draw_settings(); break;
     case PAGE_INFO:     draw_info(st); break;
     }
