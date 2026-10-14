@@ -40,6 +40,8 @@ void status_draw(C3D_RenderTarget *bottom, const status_info_t *in) {
     line(s, 10.0f, 142.0f, 0.5f, dim);
     snprintf(s, sizeof s, "saves written %u", in->saves);
     line(s, 10.0f, 162.0f, 0.5f, dim);
-    if (in->error) line(in->error, 10.0f, 186.0f, 0.5f, red);
+    if (in->error) line(in->error, 10.0f, 178.0f, 0.5f, red);
+    snprintf(s, sizeof s, "screen %s  (tap to change)", in->scale ? in->scale : "?");
+    line(s, 10.0f, 196.0f, 0.45f, dim);
     line("START+SELECT: exit", 10.0f, 214.0f, 0.45f, dim);
 }

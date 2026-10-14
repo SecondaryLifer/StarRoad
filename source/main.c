@@ -123,6 +123,7 @@ int main(int argc, char **argv) {
     status_info_t st = {0};
     st.lines = 224;
     st.error = err;
+    st.scale = video_scale_name(video_scale());
 
     u64 sec_start = svcGetSystemTick();
     u64 emu_ticks_acc = 0;
@@ -135,6 +136,10 @@ int main(int argc, char **argv) {
         if ((held & (KEY_START | KEY_SELECT)) == (KEY_START | KEY_SELECT)) {
             dbg_log("[main] START+SELECT: exit");
             break;
+        }
+        if (hidKeysDown() & KEY_TOUCH) {
+            video_cycle_scale();
+            st.scale = video_scale_name(video_scale());
         }
 
         if (snes) {
@@ -157,9 +162,7 @@ int main(int argc, char **argv) {
             const uint16_t *pic = render_latest(&lines);
             if (pic) video_upload_rgb565(pic, lines);
         }
-        C2D_TargetClear(top, C2D_Color32(0, 0, 0, 0xFF));
-        C2D_SceneBegin(top);
-        if (snes) video_draw();
+        video_draw(top, snes != NULL);
         status_draw(bottom, &st);
         C3D_FrameEnd(0);
 

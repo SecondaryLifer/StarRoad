@@ -22,6 +22,7 @@
 #   -c, --clock PCT       emulated CPU clock in % (default 100 = 268 MHz;
 #                         300 ~ a New 3DS at 804 MHz with perfect IPC)
 #       --cia             install + boot the .cia instead of the .3dsx
+#       --scale N         seed sdmc video.cfg: 0 = 4:3, 1 = stretch, 2 = 1:1
 #       --no-dsp          don't provide dspfirm.cdc (tests the silent path)
 #       --keep            keep the private config/data dirs (default: keep
 #                         only log + screenshots)
@@ -53,6 +54,7 @@ KEYS=""
 MODE=3dsx
 DSP=1
 KEEP=0
+SCALE=""
 FILE=""
 
 usage() { sed -n '2,32p' "$0" | sed 's/^# \{0,1\}//'; }
@@ -65,6 +67,7 @@ while [ $# -gt 0 ]; do
         -o|--out)      OUT="$2"; shift 2 ;;
         -k|--keys)     KEYS="$2"; shift 2 ;;
         --cia)         MODE=cia; shift ;;
+        --scale)       SCALE="$2"; shift 2 ;;
         --no-dsp)      DSP=0; shift ;;
         --keep)        KEEP=1; shift ;;
         -h|--help)     usage; exit 0 ;;
@@ -208,6 +211,10 @@ DSPFIRM=""
 for c in "$HOME/.config/azahar-emu/sysdata/dspfirm.cdc" "$HOME/.local/share/azahar-emu/sysdata/dspfirm.cdc"; do
     [ -f "$c" ] && { DSPFIRM="$c"; break; }
 done
+if [ -n "$SCALE" ]; then
+    mkdir -p "$SDMC/3ds/SuperMarioRPG"
+    printf "\\$(printf %03o "$SCALE")" > "$SDMC/3ds/SuperMarioRPG/video.cfg"
+fi
 if [ "$DSP" = 1 ] && [ -n "$DSPFIRM" ]; then
     mkdir -p "$SDMC/3ds"
     cp "$DSPFIRM" "$SDMC/3ds/dspfirm.cdc"

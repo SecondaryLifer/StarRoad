@@ -14,6 +14,7 @@ typedef struct {
     int      audio_on;
     unsigned underruns;
     unsigned saves;
+    const char *scale;        /* top-screen scaling mode name */
     const char *error;        /* non-NULL: shown in red (e.g. ROM missing) */
 } status_info_t;
 
