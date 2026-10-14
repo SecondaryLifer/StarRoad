@@ -2,8 +2,8 @@
  *
  * Runs the portable SNES + SA-1 runtime (source/core/, contract in
  * core/snes.h) one NTSC frame per loop iteration and presents it:
- *   top screen    : SNES picture, 1:1, centred (video.c)
- *   bottom screen : status text (status.c)
+ *   top screen    : SNES picture, 4:3 / stretched / 1:1 (video.c)
+ *   bottom screen : party status / settings / info pages (bottomscreen/ui.c)
  *   audio         : 32 kHz stereo via NDSP (audio.c)
  *   save          : BW-RAM <-> sdmc:/3ds/SuperMarioRPG/save.srm (save.c)
  *
@@ -16,13 +16,16 @@
 #include <stdio.h>
 #include <stdlib.h>
 
+#include "bottomscreen/game_font.h"
+#include "bottomscreen/game_state.h"
+#include "bottomscreen/ui.h"
 #include "core/snes.h"
 #include "platform/audio.h"
 #include "platform/dbg.h"
 #include "platform/input.h"
 #include "platform/save.h"
 #include "platform/render.h"
-#include "platform/status.h"
+#include "platform/settings.h"
 #include "platform/video.h"
 
 /* The core is an interpreter with shallow call depth; 256 KB is plenty
@@ -84,7 +87,9 @@ static snes_t *boot_core(const char **err) {
         *err = "snes_load_rom failed";
         return NULL;
     }
-    free(rom);                /* the core keeps its own copy */
+    /* The core keeps its own copy; take the menu font before freeing. */
+    if (!game_font_init(rom, rom_size)) dbg_log("[main] game font not decoded");
+    free(rom);
     snes_reset(s);
     return s;
 }
@@ -109,7 +114,8 @@ int main(int argc, char **argv) {
     const char *err = NULL;
     if (!video_init()) err = "video init failed";
     audio_init();
-    status_init();
+    ui_init();
+    settings_load();
 
 #ifdef SMRPG_CALIBRATE
     calibrate();
@@ -120,10 +126,10 @@ int main(int argc, char **argv) {
     if (snes) render_init(snes);
     if (err) dbg_log("[main] ERROR: %s", err);
 
-    status_info_t st = {0};
+    ui_stats_t st = {0};
+    game_state_t gs = {0};
     st.lines = 224;
     st.error = err;
-    st.scale = video_scale_name(video_scale());
 
     u64 sec_start = svcGetSystemTick();
     u64 emu_ticks_acc = 0;
@@ -138,8 +144,9 @@ int main(int argc, char **argv) {
             break;
         }
         if (hidKeysDown() & KEY_TOUCH) {
-            video_cycle_scale();
-            st.scale = video_scale_name(video_scale());
+            touchPosition tp;
+            hidTouchRead(&tp);
+            ui_tap(tp.px, tp.py);
         }
 
         if (snes) {
@@ -154,6 +161,7 @@ int main(int argc, char **argv) {
             frame = snes_frame_count(snes);
             st.frame = frame;
             save_tick(snes, frame);
+            game_state_read(snes, &gs);
         }
 
         C3D_FrameBegin(C3D_FRAME_SYNCDRAW);
@@ -163,7 +171,7 @@ int main(int argc, char **argv) {
             if (pic) video_upload_rgb565(pic, lines);
         }
         video_draw(top, snes != NULL);
-        status_draw(bottom, &st);
+        ui_draw(bottom, &gs, &st);
         C3D_FrameEnd(0);
 
         frames_in_sec++;
@@ -210,7 +218,8 @@ int main(int argc, char **argv) {
         save_flush(snes);
         snes_destroy(snes);
     }
-    status_fini();
+    ui_fini();
+    game_font_fini();
     audio_fini();
     video_fini();
     C2D_Fini();

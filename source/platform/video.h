@@ -33,10 +33,9 @@ typedef enum {
     VIDEO_SCALE_COUNT
 } video_scale_t;
 
+/* Current mode, from g_settings.scale (settings.c). */
 video_scale_t video_scale(void);
 const char *video_scale_name(video_scale_t m);
-/* Next mode; saved to sdmc:/3ds/SuperMarioRPG/video.cfg. */
-void video_cycle_scale(void);
 
 /* Clear the top screen and draw the last uploaded frame. Leaves the top
  * screen as the current scene. */

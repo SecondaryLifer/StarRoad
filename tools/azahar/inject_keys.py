@@ -79,6 +79,23 @@ def press(d, keyname, hold):
     d.sync()
 
 
+# Bottom-screen origin in root coordinates; must match CROP_BOT in run.sh.
+BOTTOM_X, BOTTOM_Y = 250, 487
+
+
+def tap(d, x, y, hold):
+    """Touch the 3DS bottom screen at (x, y): Azahar maps a left click there."""
+    root = d.screen().root
+    focus(d)
+    root.warp_pointer(BOTTOM_X + x, BOTTOM_Y + y)
+    d.sync()
+    xtest.fake_input(d, X.ButtonPress, 1)
+    d.sync()
+    time.sleep(hold)
+    xtest.fake_input(d, X.ButtonRelease, 1)
+    d.sync()
+
+
 def main():
     t0 = float(sys.argv[1])
     events = []
@@ -91,6 +108,8 @@ def main():
         names = parts[1].lower()
         hold = float(parts[2]) if len(parts) > 2 else 0.2
         for name in names.split("+"):          # "start+select" = chord
+            if name.startswith("tap@"):            # "tap@160/226" = touch
+                continue
             if name not in KEYMAP:
                 sys.exit(f"[inject] unknown key '{name}' (known: {', '.join(KEYMAP)})")
         events.append((t, names.split("+"), hold))
@@ -101,7 +120,10 @@ def main():
         delay = t0 + t - time.time()
         if delay > 0:
             time.sleep(delay)
-        if len(names) == 1:
+        if names[0].startswith("tap@"):
+            x, y = (int(v) for v in names[0][4:].split("/"))
+            tap(d, x, y, hold)
+        elif len(names) == 1:
             press(d, names[0], hold)
         else:
             focus(d)

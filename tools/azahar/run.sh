@@ -19,10 +19,11 @@
 #                               up down left right (D-pad)
 #                               cup cdown cleft cright (Circle Pad)
 #                         chords with '+':  "8:start+select"
+#                         bottom-screen touch: "12:tap@160/226" (x/y in px)
 #   -c, --clock PCT       emulated CPU clock in % (default 100 = 268 MHz;
 #                         300 ~ a New 3DS at 804 MHz with perfect IPC)
 #       --cia             install + boot the .cia instead of the .3dsx
-#       --scale N         seed sdmc video.cfg: 0 = 4:3, 1 = stretch, 2 = 1:1
+#       --scale N         seed config.ini scale: 0 = 4:3, 1 = stretch, 2 = 1:1
 #       --no-dsp          don't provide dspfirm.cdc (tests the silent path)
 #       --keep            keep the private config/data dirs (default: keep
 #                         only log + screenshots)
@@ -213,7 +214,7 @@ for c in "$HOME/.config/azahar-emu/sysdata/dspfirm.cdc" "$HOME/.local/share/azah
 done
 if [ -n "$SCALE" ]; then
     mkdir -p "$SDMC/3ds/SuperMarioRPG"
-    printf "\\$(printf %03o "$SCALE")" > "$SDMC/3ds/SuperMarioRPG/video.cfg"
+    printf "scale=%d\n" "$SCALE" > "$SDMC/3ds/SuperMarioRPG/config.ini"
 fi
 if [ "$DSP" = 1 ] && [ -n "$DSPFIRM" ]; then
     mkdir -p "$SDMC/3ds"
