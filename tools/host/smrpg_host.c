@@ -21,7 +21,7 @@ static void dump_ppm(const char *path, const snes_t *s) {
     if (!f) return;
     int h = snes_visible_lines(s);
     fprintf(f, "P6\n256 %d\n255\n", h);
-    const uint16_t *fb = snes_framebuffer(s);
+    const uint16_t *fb = snes_render_framebuffer(s);
     for (int i = 0; i < 256 * h; i++) {
         uint16_t c = fb[i];
         uint8_t px[3] = {
@@ -64,7 +64,12 @@ static void watch_hook(snes_t *s, uint32_t off, uint8_t v) {
 /* -b ADDR: log CPU state (both CPUs) whenever PC hits the 24-bit ADDR. */
 static long g_break = -1;
 static snes_t *g_s;
+static uint32_t *g_pc_hist[2];
 static void exec_hook(cpu65816_t *c) {
+    if (g_pc_hist[0]) {
+        g_pc_hist[c == &g_s->cpu ? 0 : 1][((uint32_t)c->pb << 16) | c->pc]++;
+        if (g_break < 0) return;
+    }
     if ((((long)c->pb << 16) | c->pc) != g_break) return;
     snes_t *s = g_s;
     const uint8_t *bw = s->bwram + 0x2240;
@@ -82,6 +87,7 @@ int main(int argc, char **argv) {
     const char *outdir = ".", *script = NULL, *audio_path = NULL;
     int dump_mem = 0, quiet = 0, dump_regs = 0;
     long wlo = -1, whi = -1;
+    int deferred = 0;
     for (int i = 2; i < argc; i++) {
         if (!strcmp(argv[i], "-n") && i + 1 < argc) frames = atol(argv[++i]);
         else if (!strcmp(argv[i], "-o") && i + 1 < argc) outdir = argv[++i];
@@ -92,8 +98,10 @@ int main(int argc, char **argv) {
         else if (!strcmp(argv[i], "-s") && i + 1 < argc) start = atol(argv[++i]);
         else if (!strcmp(argv[i], "-q")) quiet = 1;
         else if (!strcmp(argv[i], "-r")) dump_regs = 1;
+        else if (!strcmp(argv[i], "-D")) deferred = 1;
         else if (!strcmp(argv[i], "-t") && i + 1 < argc) g_trace_frame = atol(argv[++i]);
         else if (!strcmp(argv[i], "-b") && i + 1 < argc) g_break = strtol(argv[++i], NULL, 16);
+        else if (!strcmp(argv[i], "-P")) { g_pc_hist[0] = calloc(1 << 24, 4); g_pc_hist[1] = calloc(1 << 24, 4); }
         else if (!strcmp(argv[i], "-w") && i + 1 < argc) g_watch_vram = strtol(argv[++i], NULL, 16);
         else if (!strcmp(argv[i], "-W") && i + 2 < argc) { wlo = strtol(argv[++i], NULL, 16); whi = strtol(argv[++i], NULL, 16); }
     }
@@ -124,8 +132,9 @@ int main(int argc, char **argv) {
     snes_reset(s);
     s->ppu_write_hook = ppu_hook;
     g_s = s;
-    if (g_break >= 0) { s->cpu.exec_hook = exec_hook; s->sa1.exec_hook = exec_hook; }
+    if (g_break >= 0 || g_pc_hist[0]) { s->cpu.exec_hook = exec_hook; s->sa1.exec_hook = exec_hook; }
     if (wlo >= 0) { s->watch_hook = watch_hook; snes_debug_watch_wram(s, (int32_t)wlo, (int32_t)whi); }
+    if (deferred) snes_set_deferred_render(s, 1);
     FILE *af = audio_path ? fopen(audio_path, "wb") : NULL;
 
     clock_t t0 = clock();
@@ -135,7 +144,16 @@ int main(int argc, char **argv) {
     for (long fr = 1; fr <= frames; fr++) {
         while (si < sn && sf[si] <= fr) snes_set_pad(s, 0, (uint16_t)sm[si++]);
         g_cur_frame = fr;
+        uint64_t i0 = s->cpu.insns, j0 = s->sa1.insns;
         snes_run_frame(s);
+        if (getenv("SMRPG_HEAVY") && s->sa1.insns - j0 + s->cpu.insns - i0 > (uint64_t)atol(getenv("SMRPG_HEAVY")))
+            fprintf(stderr, "heavy frame %ld: cpu %llu sa1 %llu\n", fr,
+                    (unsigned long long)(s->cpu.insns - i0), (unsigned long long)(s->sa1.insns - j0));
+        if (deferred) {
+            snes_render_job_t job;
+            snes_take_render_job(s, &job);
+            snes_render_job_run(&job);
+        }
         int n = snes_read_audio(s, abuf, 8192);
         if (af && n > 0) fwrite(abuf, 4, (size_t)n, af);
         if (fr >= start && ((every && fr % every == 0) || fr == frames)) {
@@ -180,6 +198,19 @@ int main(int argc, char **argv) {
     fprintf(stderr, "%ld frames in %.2fs (%.1f fps)  cpu insns %llu  sa1 insns %llu\n",
             frames, secs, frames / (secs > 0 ? secs : 1), (unsigned long long)s->cpu.insns,
             (unsigned long long)s->sa1.insns);
+    if (g_pc_hist[0]) {
+        for (int k = 0; k < 2; k++) {
+            fprintf(stderr, "%s hottest PCs:\n", k ? "SA-1" : "S-CPU");
+            for (int r = 0; r < 12; r++) {
+                uint32_t best = 0, bi = 0;
+                for (uint32_t i = 0; i < (1u << 24); i++)
+                    if (g_pc_hist[k][i] > best) { best = g_pc_hist[k][i]; bi = i; }
+                if (!best) break;
+                fprintf(stderr, "  %06X %u\n", bi, best);
+                g_pc_hist[k][bi] = 0;
+            }
+        }
+    }
     if (af) fclose(af);
     snes_destroy(s);
     free(rom);

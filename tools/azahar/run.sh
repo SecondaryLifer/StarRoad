@@ -19,6 +19,8 @@
 #                               up down left right (D-pad)
 #                               cup cdown cleft cright (Circle Pad)
 #                         chords with '+':  "8:start+select"
+#   -c, --clock PCT       emulated CPU clock in % (default 100 = 268 MHz;
+#                         300 ~ a New 3DS at 804 MHz with perfect IPC)
 #       --cia             install + boot the .cia instead of the .3dsx
 #       --no-dsp          don't provide dspfirm.cdc (tests the silent path)
 #       --keep            keep the private config/data dirs (default: keep
@@ -45,6 +47,7 @@ CROP_BOT="320x240+250+487"
 
 DURATION=20
 INTERVAL=5
+CLOCK=100
 OUT=""
 KEYS=""
 MODE=3dsx
@@ -57,6 +60,7 @@ usage() { sed -n '2,32p' "$0" | sed 's/^# \{0,1\}//'; }
 while [ $# -gt 0 ]; do
     case "$1" in
         -d|--duration) DURATION="$2"; shift 2 ;;
+        -c|--clock) CLOCK="$2"; shift 2 ;;
         -i|--interval) INTERVAL="$2"; shift 2 ;;
         -o|--out)      OUT="$2"; shift 2 ;;
         -k|--keys)     KEYS="$2"; shift 2 ;;
@@ -151,6 +155,10 @@ swap_screen=false
 swap_screen\\default=false
 upright_screen=false
 upright_screen\\default=false
+
+[Core]
+cpu_clock_percentage=$CLOCK
+cpu_clock_percentage\\default=false
 
 [Miscellaneous]
 check_for_update_on_start=false

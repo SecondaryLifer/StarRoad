@@ -68,6 +68,25 @@ static void bitmap_write(snes_t *s, uint32_t a, uint8_t v) {
     }
 }
 
+/* BMAP only moves the $6000-$7FFF window in banks $00-$3F/$80-$BF. */
+static void sa1_map_window(snes_t *s) {
+    cpu65816_t *c = &s->sa1;
+    int bank, pg;
+    for (bank = 0; bank < 256; bank++) {
+        if (bank & 0x40) continue;
+        for (pg = 6; pg < 8; pg++) {
+            int i = (bank << 4) | pg;
+            uint8_t *p = NULL;
+            if (!(s->r.bmap & 0x80)) {
+                uint32_t addr = ((uint32_t)bank << 16) | ((uint32_t)pg << 12);
+                p = s->bwram + (sa1_bwram_window_offset(s, addr) & (s->bwram_size - 1));
+            }
+            c->rpage[i] = p;
+            c->wpage[i] = p;
+        }
+    }
+}
+
 void sa1_map(snes_t *s) {
     cpu65816_t *c = &s->sa1;
     for (int bank = 0; bank < 256; bank++) {
@@ -180,7 +199,7 @@ static void dma_normal(snes_t *s) {
 static void cc1_set_active(snes_t *s, int on) {
     if (s->r.cc1_active == on) return;
     s->r.cc1_active = (uint8_t)on;
-    snes_map_cpu(s);
+    snes_map_cpu_window(s);
 }
 
 static void dma_cc1_start(snes_t *s) {
@@ -300,7 +319,9 @@ void sa1_cpu_write(snes_t *s, uint32_t addr, uint8_t v) {
     case 0x2221: r->dxb = v; snes_map_cpu(s); sa1_map(s); break;
     case 0x2222: r->exb = v; snes_map_cpu(s); sa1_map(s); break;
     case 0x2223: r->fxb = v; snes_map_cpu(s); sa1_map(s); break;
-    case 0x2224: r->bmaps = v; snes_map_cpu(s); break;
+    case 0x2224:
+        if (r->bmaps != v) { r->bmaps = v; snes_map_cpu_window(s); }
+        break;
     case 0x2226: r->sbwe = v; break;
     case 0x2228: r->bwpa = v; break;
     case 0x2229: r->siwp = v; break;
@@ -436,7 +457,9 @@ static void sa1_write_io(void *ctx, uint32_t addr, uint8_t v) {
     case 0x2213: r->hcnt = (uint16_t)((r->hcnt & 0x00FF) | (v << 8)); break;
     case 0x2214: r->vcnt = (uint16_t)((r->vcnt & 0xFF00) | v); break;
     case 0x2215: r->vcnt = (uint16_t)((r->vcnt & 0x00FF) | (v << 8)); break;
-    case 0x2225: r->bmap = v; sa1_map(s); break;
+    case 0x2225:
+        if (r->bmap != v) { r->bmap = v; sa1_map_window(s); }
+        break;
     case 0x2227: r->cbwe = v; break;
     case 0x222A: r->ciwp = v; break;
     case 0x2230: r->dcnt = v; break;

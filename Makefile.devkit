@@ -48,7 +48,7 @@ APP_ICON        := $(DEVKITPRO)/libctru/default_icon.png
 ARCH := -march=armv6k -mtune=mpcore -mfloat-abi=hard -mtp=soft
 
 CFLAGS := -g -Wall -O2 -std=gnu11 -mword-relocations -ffunction-sections $(ARCH)
-CFLAGS += $(INCLUDE) -D__3DS__
+CFLAGS += $(INCLUDE) -D__3DS__ $(EXTRA_CFLAGS)
 
 CXXFLAGS := $(filter-out -std=gnu11,$(CFLAGS)) -fno-rtti -fno-exceptions -std=gnu++11
 ASFLAGS  := -g $(ARCH)

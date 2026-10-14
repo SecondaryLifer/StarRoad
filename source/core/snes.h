@@ -65,6 +65,38 @@ int snes_read_audio(snes_t *s, int16_t *out, int max_frames);
 uint8_t *snes_sram(snes_t *s);
 size_t   snes_sram_size(const snes_t *s);
 
+/* Deferred rendering (to run the PPU on another core).
+ *
+ * When enabled, snes_run_frame() no longer renders: it records every PPU
+ * register access and line boundary into a per-frame command log. After
+ * the frame, snes_take_render_job() hands out that log (logs are double
+ * buffered) and snes_render_job_run() replays it into a separate render PPU,
+ * producing the exact same picture, possibly on another thread while the
+ * machine emulates the next frame. Jobs must be run one at a time, in
+ * order, and a job's log is reused by the frame after next, so the caller
+ * must finish job N before calling snes_take_render_job() for frame N+1. */
+typedef struct {
+    const uint32_t *log;
+    uint32_t        len;
+    void           *ppu;
+} snes_render_job_t;
+int  snes_set_deferred_render(snes_t *s, int on);   /* 0 = ok */
+void snes_take_render_job(snes_t *s, snes_render_job_t *job);
+void snes_render_job_run(const snes_render_job_t *job);
+const uint16_t *snes_render_framebuffer(const snes_t *s);
+
+/* Optional profiling: give the core a monotonic tick source and it
+ * accumulates time spent in the PPU renderer and the APU (the rest of
+ * snes_run_frame is CPU/bus work). snes_profile() returns totals in ticks
+ * since the last call and resets them. */
+typedef struct {
+    uint64_t ppu, apu, frame;
+    uint32_t frames;
+    uint32_t cpu_insns, sa1_insns;
+} snes_profile_t;
+void snes_set_profile_clock(snes_t *s, uint64_t (*tick)(void));
+void snes_profile(snes_t *s, snes_profile_t *out);
+
 /* Debug/test access. */
 uint8_t       *snes_wram(snes_t *s);       /* 128 KB */
 const uint8_t *snes_vram(const snes_t *s); /* 64 KB */

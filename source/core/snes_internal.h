@@ -98,6 +98,18 @@ struct snes {
 
     sa1_regs_t r;
 
+    /* Deferred rendering: double-buffered PPU command logs + render PPU. */
+    int        deferred;
+    ppu_t     *rppu;
+    uint32_t  *plog[2];
+    uint32_t   plog_cap[2], plog_len[2];
+    int        plog_cur;
+
+    /* Profiling (optional). */
+    uint64_t (*prof_tick)(void);
+    snes_profile_t prof;
+    uint64_t prof_cpu_insns0, prof_sa1_insns0;
+
     /* Debug: WRAM write watchpoint (host tools only). wram offset range
      * [watch_lo, watch_hi]; set via snes_debug_watch_wram(). */
     int32_t watch_lo, watch_hi;
@@ -112,6 +124,7 @@ uint8_t snes_cpu_bus_peek(snes_t *s, uint32_t addr);   /* DMA A-bus read */
 void    snes_cpu_bus_poke(snes_t *s, uint32_t addr, uint8_t v);
 void    snes_update_cpu_irq(snes_t *s);
 void    snes_map_cpu(snes_t *s);
+void    snes_map_cpu_window(snes_t *s);   /* BMAPS changed: $6000-$7FFF only */
 int     snes_hcounter_dot(snes_t *s);
 void    snes_debug_watch_wram(snes_t *s, int32_t lo, int32_t hi);
 

@@ -85,6 +85,17 @@ void video_upload(const uint16_t *fb, int lines) {
                             TRANSFER_FLAGS);
 }
 
+void video_upload_rgb565(const uint16_t *src, int lines) {
+    if (!s_tex_ok || !src) return;
+    if (lines < 1) lines = 1;
+    if (lines > SCREEN_TOP_H) lines = SCREEN_TOP_H;
+    s_lines = lines;
+    GSPGPU_FlushDataCache(src, TEX_W * TEX_H * sizeof(uint16_t));
+    C3D_SyncDisplayTransfer((u32 *)src, GX_BUFFER_DIM(TEX_W, TEX_H),
+                            (u32 *)s_tex.data, GX_BUFFER_DIM(TEX_W, TEX_H),
+                            TRANSFER_FLAGS);
+}
+
 void video_draw(void) {
     if (!s_tex_ok) return;
     s_sub.width  = TEX_W;

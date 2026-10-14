@@ -101,6 +101,32 @@ typedef struct ppu {
     uint8_t  line_obj_pri[256];
     uint8_t  line_win[256];  /* bit l set: inside window for layer l
                                 (0-3 BG, 4 OBJ, 5 color window) */
+
+    /* Per-sprite attributes decoded from OAM (+ OBSEL size), rebuilt only
+     * after OAM/OBSEL writes (obj_dirty). */
+    uint16_t obj_x[128];
+    uint8_t  obj_w[128], obj_h[128];
+    uint8_t  obj_dirty;
+
+    /* Window masks as 256-bit sets per layer (0-3 BG, 4 OBJ, 5 color),
+     * recomputed only when a window register changes (win_dirty). */
+    uint32_t win_mask[6][8];
+    uint8_t  win_any;        /* bit l: layer l has a window enabled */
+    uint8_t  win_dirty;
+
+    /* Decoded-tile caches: one byte per pixel, 64 bytes per 8x8 tile,
+     * row-major, left pixel first. Index = VRAM word address >> 3/4/5.
+     * A VRAM write marks the containing tile dirty in all three. */
+    uint8_t  tc2[4096 * 64];
+    uint8_t  tc4[2048 * 64];
+    uint8_t  tc8[1024 * 64];
+    uint8_t  dirty2[4096];
+    uint8_t  dirty4[2048];
+    uint8_t  dirty8[1024];
+    /* Per decoded row: bit i set = pixel i (from the left) is opaque. */
+    uint8_t  tm2[4096 * 8];
+    uint8_t  tm4[2048 * 8];
+    uint8_t  tm8[1024 * 8];
 } ppu_t;
 
 void    ppu_init(ppu_t *p);

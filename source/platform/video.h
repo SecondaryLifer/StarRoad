@@ -21,6 +21,10 @@ void video_fini(void);
  * transfer is then queued after the previous frame's draws). */
 void video_upload(const uint16_t *fb_bgr555, int lines);
 
+/* Transfer an already converted 256-wide RGB565 picture in linear memory
+ * (see render.c). Same timing rules as video_upload. */
+void video_upload_rgb565(const uint16_t *rgb565_linear, int lines);
+
 /* Draw the last uploaded frame onto the (already begun) top-screen scene. */
 void video_draw(void);
 

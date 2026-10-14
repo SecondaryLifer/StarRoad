@@ -56,7 +56,7 @@ NPROC        := $(shell nproc 2>/dev/null || echo 4)
 HAS_DEVKIT := $(shell command -v arm-none-eabi-gcc 2>/dev/null)
 
 ifneq ($(HAS_DEVKIT),)
-  DEVKIT_INVOKE := $(MAKE) -f Makefile.devkit STUB_CORE=$(STUB_CORE)
+  DEVKIT_INVOKE := $(MAKE) -f Makefile.devkit STUB_CORE=$(STUB_CORE) EXTRA_CFLAGS="$(EXTRA_CFLAGS)"
 else
   # Pass host UID/GID so build artefacts end up owned by the user, not root.
   DEVKIT_INVOKE := docker run --rm \
@@ -64,7 +64,7 @@ else
       -v "$(TOPDIR)":/work -w /work \
       -e HOME=/tmp \
       $(DEVKIT_IMAGE) \
-      bash -c 'export PATH=$$DEVKITARM/bin:$$PATH && make -j$(NPROC) -f Makefile.devkit STUB_CORE=$(STUB_CORE)'
+      bash -c 'export PATH=$$DEVKITARM/bin:$$PATH && make -j$(NPROC) -f Makefile.devkit STUB_CORE=$(STUB_CORE) EXTRA_CFLAGS="$(EXTRA_CFLAGS)"'
 endif
 
 .PHONY: all 3dsx cia assets transpile xcompile clean

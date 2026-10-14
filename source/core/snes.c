@@ -25,8 +25,84 @@ static void apu_sync(snes_t *s) {
     int64_t n = s->apu_frac / MASTER_HZ;
     if (n > 0) {
         s->apu_frac -= n * MASTER_HZ;
-        apu_run(&s->apu, (int32_t)n);
+        if (s->prof_tick) {
+            uint64_t t0 = s->prof_tick();
+            apu_run(&s->apu, (int32_t)n);
+            s->prof.apu += s->prof_tick() - t0;
+        } else {
+            apu_run(&s->apu, (int32_t)n);
+        }
     }
+}
+
+/* -------------------------------------------------- deferred rendering -- */
+
+enum { PLOG_WRITE = 0, PLOG_READ, PLOG_LINE, PLOG_FRAME, PLOG_VBLANK };
+#define PLOG(op, a, b) (((uint32_t)(op) << 24) | ((uint32_t)(a) << 8) | (uint32_t)(b))
+
+static void plog_push(snes_t *s, uint32_t e) {
+    int c = s->plog_cur;
+    if (s->plog_len[c] == s->plog_cap[c]) {
+        uint32_t ncap = s->plog_cap[c] ? s->plog_cap[c] * 2 : 65536;
+        uint32_t *n = (uint32_t *)realloc(s->plog[c], ncap * sizeof *n);
+        if (!n) return;   /* out of memory: drop (picture may glitch) */
+        s->plog[c] = n;
+        s->plog_cap[c] = ncap;
+    }
+    s->plog[c][s->plog_len[c]++] = e;
+}
+
+static inline void ppu_do_write(snes_t *s, uint8_t reg, uint8_t v) {
+    ppu_write(&s->ppu, reg, v);
+    if (s->deferred) plog_push(s, PLOG(PLOG_WRITE, reg, v));
+}
+
+static inline uint8_t ppu_do_read(snes_t *s, uint8_t reg) {
+    /* Reads that move render-relevant state: OAM/VRAM/CGRAM ports. */
+    if (s->deferred && reg >= 0x38 && reg <= 0x3B) plog_push(s, PLOG(PLOG_READ, reg, 0));
+    return ppu_read(&s->ppu, reg, s->cpu.mdr);
+}
+
+int snes_set_deferred_render(snes_t *s, int on) {
+    if (on && !s->rppu) {
+        s->rppu = (ppu_t *)malloc(sizeof *s->rppu);
+        if (!s->rppu) return -1;
+        /* Same state as the live PPU at this point. */
+        memcpy(s->rppu, &s->ppu, sizeof *s->rppu);
+    }
+    s->deferred = on;
+    s->plog_len[0] = s->plog_len[1] = 0;
+    return 0;
+}
+
+void snes_take_render_job(snes_t *s, snes_render_job_t *job) {
+    int c = s->plog_cur;
+    job->log = s->plog[c];
+    job->len = s->plog_len[c];
+    job->ppu = s->rppu;
+    s->plog_cur = c ^ 1;
+    s->plog_len[c ^ 1] = 0;
+}
+
+void snes_render_job_run(const snes_render_job_t *job) {
+    ppu_t *p = (ppu_t *)job->ppu;
+    uint32_t i;
+    for (i = 0; i < job->len; i++) {
+        uint32_t e = job->log[i];
+        uint8_t a = (uint8_t)(e >> 8), b = (uint8_t)e;
+        switch (e >> 24) {
+        case PLOG_WRITE:  ppu_write(p, a, b); break;
+        case PLOG_READ:   (void)ppu_read(p, a, 0); break;
+        case PLOG_LINE:   ppu_render_line(p, b | ((e >> 8 & 1) << 8)); break;
+        case PLOG_FRAME:  ppu_frame_start(p); break;
+        case PLOG_VBLANK: ppu_vblank_start(p); break;
+        default: break;
+        }
+    }
+}
+
+const uint16_t *snes_render_framebuffer(const snes_t *s) {
+    return s->rppu ? s->rppu->fb : s->ppu.fb;
 }
 
 /* ----------------------------------------------------------- counters -- */
@@ -149,7 +225,7 @@ static uint8_t bbus_read(snes_t *s, uint8_t reg) {
         if (reg == 0x37) {
             ppu_latch_counters(&s->ppu, (uint16_t)snes_hcounter_dot(s), (uint16_t)s->vcounter);
         }
-        return ppu_read(&s->ppu, reg, s->cpu.mdr);
+        return ppu_do_read(s, reg);
     }
     if (reg < 0x80) {
         apu_sync(s);
@@ -166,7 +242,7 @@ static uint8_t bbus_read(snes_t *s, uint8_t reg) {
 static void bbus_write(snes_t *s, uint8_t reg, uint8_t v) {
     if (reg < 0x40) {
         if (s->ppu_write_hook) s->ppu_write_hook(s, s->vcounter, snes_hcounter_dot(s), reg, v);
-        ppu_write(&s->ppu, reg, v);
+        ppu_do_write(s, reg, v);
         return;
     }
     if (reg < 0x80) {
@@ -431,6 +507,33 @@ static int cpu_vector_hook(void *ctx, uint16_t addr, uint16_t *out) {
     return sa1_cpu_vector((snes_t *)ctx, addr, out);
 }
 
+/* Re-maps only what BMAPS / character conversion affect: the $6000-$7FFF
+ * window in banks $00-$3F/$80-$BF and banks $40-$4F. During type-1
+ * character conversion those reads must go through the slow path. */
+void snes_map_cpu_window(snes_t *s) {
+    cpu65816_t *c = &s->cpu;
+    int bank, pg;
+    if (s->watch_hook) { snes_map_cpu(s); return; }
+    for (bank = 0; bank < 256; bank++) {
+        if (bank & 0x40) {
+            if (bank > 0x4F) continue;
+            for (pg = 0; pg < 16; pg++) {
+                int i = (bank << 4) | pg;
+                uint8_t *p = s->r.cc1_active ? NULL
+                    : s->bwram + (((((uint32_t)bank << 16) | ((uint32_t)pg << 12)) & 0x3FFFF) & (s->bwram_size - 1));
+                c->rpage[i] = c->wpage[i] = p;
+            }
+            continue;
+        }
+        for (pg = 6; pg < 8; pg++) {
+            int i = (bank << 4) | pg;
+            uint32_t o = (((uint32_t)(s->r.bmaps & 0x1F) << 13) | ((uint32_t)(pg & 1) << 12)) & (s->bwram_size - 1);
+            uint8_t *p = s->r.cc1_active ? NULL : s->bwram + o;
+            c->rpage[i] = c->wpage[i] = p;
+        }
+    }
+}
+
 /* Builds the S-CPU page table from the current MMC/BW-RAM/MEMSEL state. */
 void snes_map_cpu(snes_t *s) {
     cpu65816_t *c = &s->cpu;
@@ -514,8 +617,39 @@ static void hv_irq_fire(snes_t *s) {
     snes_update_cpu_irq(s);
 }
 
+/* The S-CPU is asleep (WAI or an idle poll) with nothing to wake it: run
+ * the SA-1 alone, slice by slice, until the S-CPU gets an interrupt or
+ * `end` is reached. If the SA-1 is idle too, nothing can change before
+ * `end`, so both jump there. */
+static inline int cpu_asleep(const cpu65816_t *c) { return cpu_sleeping(c); }
+
+/* The S-CPU is asleep (WAI or an idle poll): run the SA-1 alone until the
+ * S-CPU would wake (the SA-1 core checks that every 32 master clocks) or
+ * `end`. If the SA-1 idles too, nothing can change before `end`. */
+static void run_sa1_while_cpu_sleeps(snes_t *s, int64_t end) {
+    if (s->r.sa1_resb || s->r.sa1_rdyb) {
+        if (s->sa1.clock < end) s->sa1.clock = end;
+    } else if (s->sa1.clock < end) {
+        s->sa1.wake_watch = &s->cpu;
+        cpu_run(&s->sa1, end);
+        s->sa1.wake_watch = NULL;
+    }
+    if (s->sa1.clock > s->cpu.clock) s->cpu.clock = s->sa1.clock < end ? s->sa1.clock : end;
+}
+
 static void run_until(snes_t *s, int64_t t) {
     while (s->cpu.clock < t) {
+        if (cpu_asleep(&s->cpu)) {
+            int64_t end = t;
+            if (s->hv_irq_time >= 0 && s->hv_irq_time < end) end = s->hv_irq_time;
+            if (end > s->cpu.clock) {
+                if (s->sa1.clock < s->cpu.clock) sa1_run(s, s->cpu.clock);
+                run_sa1_while_cpu_sleeps(s, end);
+            }
+            if (s->cpu.clock < end) s->cpu.clock = end;
+            if (s->hv_irq_time >= 0 && s->cpu.clock >= s->hv_irq_time) hv_irq_fire(s);
+            continue;
+        }
         int64_t end = s->cpu.clock + SYNC_SLICE;
         if (end > t) end = t;
         if (s->hv_irq_time >= 0 && s->hv_irq_time < end) {
@@ -527,11 +661,41 @@ static void run_until(snes_t *s, int64_t t) {
         }
         cpu_run(&s->cpu, end);
         if (s->hv_irq_time >= 0 && s->cpu.clock >= s->hv_irq_time) hv_irq_fire(s);
-        sa1_run(s, s->cpu.clock);
+        if (cpu_asleep(&s->sa1)) s->sa1.clock = s->cpu.clock;   /* nothing to do */
+        else sa1_run(s, s->cpu.clock);
     }
 }
 
+void snes_set_profile_clock(snes_t *s, uint64_t (*tick)(void)) {
+    s->prof_tick = tick;
+    memset(&s->prof, 0, sizeof s->prof);
+    s->prof_cpu_insns0 = s->cpu.insns;
+    s->prof_sa1_insns0 = s->sa1.insns;
+}
+
+void snes_profile(snes_t *s, snes_profile_t *out) {
+    *out = s->prof;
+    out->cpu_insns = (uint32_t)(s->cpu.insns - s->prof_cpu_insns0);
+    out->sa1_insns = (uint32_t)(s->sa1.insns - s->prof_sa1_insns0);
+    memset(&s->prof, 0, sizeof s->prof);
+    s->prof_cpu_insns0 = s->cpu.insns;
+    s->prof_sa1_insns0 = s->sa1.insns;
+}
+
+static void run_frame_inner(snes_t *s);
+
 void snes_run_frame(snes_t *s) {
+    if (s->prof_tick) {
+        uint64_t t0 = s->prof_tick();
+        run_frame_inner(s);
+        s->prof.frame += s->prof_tick() - t0;
+        s->prof.frames++;
+    } else {
+        run_frame_inner(s);
+    }
+}
+
+static void run_frame_inner(snes_t *s) {
     int vis = ppu_visible_lines(&s->ppu);
     s->frame_base = s->cpu.clock;
     for (int line = 0; line < LINES_PER_FRAME; line++) {
@@ -541,13 +705,25 @@ void snes_run_frame(snes_t *s) {
             s->in_vblank = 0;
             s->rdnmi_flag = 0;
             ppu_frame_start(&s->ppu);
+            if (s->deferred) plog_push(s, PLOG(PLOG_FRAME, 0, 0));
             hdma_init(s);
         }
-        if (line >= 1 && line <= vis) ppu_render_line(&s->ppu, line);
+        if (line >= 1 && line <= vis && s->deferred) {
+            plog_push(s, PLOG(PLOG_LINE, line >> 8, line & 0xFF));
+        } else if (line >= 1 && line <= vis) {
+            if (s->prof_tick) {
+                uint64_t t0 = s->prof_tick();
+                ppu_render_line(&s->ppu, line);
+                s->prof.ppu += s->prof_tick() - t0;
+            } else {
+                ppu_render_line(&s->ppu, line);
+            }
+        }
         if (line == vis + 1) {
             s->in_vblank = 1;
             s->rdnmi_flag = 1;
             ppu_vblank_start(&s->ppu);
+            if (s->deferred) plog_push(s, PLOG(PLOG_VBLANK, 0, 0));
             if (s->nmitimen & 0x80) s->cpu.nmi_pending = 1;
             if (s->nmitimen & 0x01) {
                 autojoy_read(s);
@@ -557,8 +733,10 @@ void snes_run_frame(snes_t *s) {
             s->autojoy_busy_lines--;
         }
         hv_irq_schedule(s);
+        if (s->cpu.waiting == 2) s->cpu.waiting = 0;
         run_until(s, s->line_base + HDMA_H);
         if (line <= vis) hdma_run(s);
+        if (s->cpu.waiting == 2) s->cpu.waiting = 0;
         run_until(s, s->line_base + MASTER_PER_LINE);
     }
     /* Frames are a fixed length; carry any overshoot into the next. */
@@ -577,6 +755,9 @@ snes_t *snes_create(void) {
     s->cpu.read_io = cpu_read_io;
     s->cpu.write_io = cpu_write_io;
     s->cpu.vector_hook = cpu_vector_hook;
+    s->cpu.is_scpu = 1;
+    s->cpu.excl_lo = s->wram;
+    s->cpu.excl_hi = s->wram + sizeof s->wram;
     cpu_init(&s->cpu);
     sa1_init(s);
     s->bwram_size = 0x2000;
@@ -585,6 +766,9 @@ snes_t *snes_create(void) {
 
 void snes_destroy(snes_t *s) {
     if (!s) return;
+    free(s->rppu);
+    free(s->plog[0]);
+    free(s->plog[1]);
     free(s->rom);
     free(s);
 }

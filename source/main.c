@@ -21,6 +21,7 @@
 #include "platform/dbg.h"
 #include "platform/input.h"
 #include "platform/save.h"
+#include "platform/render.h"
 #include "platform/status.h"
 #include "platform/video.h"
 
@@ -44,6 +45,30 @@ static uint8_t *load_file(const char *path, size_t *out_size) {
     if (buf) *out_size = (size_t)sz;
     return buf;
 }
+
+#ifdef SMRPG_CALIBRATE
+/* Calibration: how many system ticks does a known number of simple ARM
+ * instructions take here? (Azahar charges ticks per emulated instruction;
+ * real hardware runs at 804 MHz with caches.) */
+static void calibrate(void) {
+    static volatile uint32_t sink;
+    static uint8_t mem[4096];
+    uint32_t x = 1, i;
+    u64 t0 = svcGetSystemTick();
+    for (i = 0; i < 4000000; i++) {          /* ~4 insns/iter: mla, add, cmp, bne */
+        x = x * 3u + i;
+        __asm__ volatile("" : "+r"(x));
+    }
+    u64 t1 = svcGetSystemTick();
+    for (i = 0; i < 4000000; i++) {          /* load/store heavy */
+        mem[(i * 7) & 4095] = (uint8_t)(mem[i & 4095] + 1);
+    }
+    u64 t2 = svcGetSystemTick();
+    sink = x + mem[5];
+    dbg_log("[calib] alu loop: %.2f ticks/iter; mem loop: %.2f ticks/iter",
+            (double)(t1 - t0) / 4000000.0, (double)(t2 - t1) / 4000000.0);
+}
+#endif
 
 static snes_t *boot_core(const char **err) {
     size_t rom_size = 0;
@@ -86,8 +111,13 @@ int main(int argc, char **argv) {
     audio_init();
     status_init();
 
+#ifdef SMRPG_CALIBRATE
+    calibrate();
+#endif
     snes_t *snes = boot_core(&err);
     if (snes) save_load(snes);
+    if (snes) snes_set_profile_clock(snes, svcGetSystemTick);
+    if (snes) render_init(snes);
     if (err) dbg_log("[main] ERROR: %s", err);
 
     status_info_t st = {0};
@@ -113,6 +143,7 @@ int main(int argc, char **argv) {
             u64 t0 = svcGetSystemTick();
             snes_run_frame(snes);
             emu_ticks_acc += svcGetSystemTick() - t0;
+            render_frame_done(snes);
             audio_pump(snes);
             st.lines = snes_visible_lines(snes);
             frame = snes_frame_count(snes);
@@ -121,7 +152,11 @@ int main(int argc, char **argv) {
         }
 
         C3D_FrameBegin(C3D_FRAME_SYNCDRAW);
-        if (snes) video_upload(snes_framebuffer(snes), st.lines);
+        if (snes) {
+            int lines = 224;
+            const uint16_t *pic = render_latest(&lines);
+            if (pic) video_upload_rgb565(pic, lines);
+        }
         C2D_TargetClear(top, C2D_Color32(0, 0, 0, 0xFF));
         C2D_SceneBegin(top);
         if (snes) video_draw();
@@ -145,13 +180,29 @@ int main(int argc, char **argv) {
                     st.lines, as->enabled ? "on" : "off",
                     (unsigned long)as->submitted, (unsigned long)as->dropped,
                     (unsigned long)as->underruns);
+            if (snes) {
+                snes_profile_t pr;
+                snes_profile(snes, &pr);
+                if (pr.frames) {
+                    double fr = (double)pr.frames;
+                    dbg_log("[prof] per frame: total=%.2fms ppu=%.2fms apu=%.2fms cpu+bus=%.2fms "
+                            "worker=%.2fms insns cpu=%lu sa1=%lu",
+                            pr.frame / TICKS_PER_MS / fr, pr.ppu / TICKS_PER_MS / fr,
+                            pr.apu / TICKS_PER_MS / fr,
+                            (double)(pr.frame - pr.ppu - pr.apu) / TICKS_PER_MS / fr,
+                            (double)render_worker_ms(),
+                            (unsigned long)(pr.cpu_insns / pr.frames),
+                            (unsigned long)(pr.sa1_insns / pr.frames));
+                }
+            }
             sec_start = now;
             emu_ticks_acc = 0;
             frames_in_sec = 0;
         }
     }
 
-    /* No worker threads yet: everything above ran on this thread. */
+    /* The render worker is joined in render_fini() before the core goes. */
+    render_fini();
     if (snes) {
         save_flush(snes);
         snes_destroy(snes);

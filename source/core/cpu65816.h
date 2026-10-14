@@ -27,7 +27,9 @@ typedef struct cpu65816 {
     uint8_t  mdr;           /* last bus value (open bus) */
     uint8_t  nmi_pending;   /* edge latched by the machine */
     uint8_t  irq_line;      /* level, set by the machine */
-    uint8_t  waiting;       /* WAI */
+    uint8_t  waiting;       /* 1: WAI / sleep until interrupt;
+                               2: sleep until the next scheduler event;
+                               3: sleep until a watched byte changes */
     uint8_t  stopped;       /* STP */
     uint8_t  io_cost;       /* master clocks per internal operation */
     int64_t  clock;         /* master clocks */
@@ -45,6 +47,19 @@ typedef struct cpu65816 {
     uint8_t  rcost[CPU_PAGES];  /* master clocks per access */
 
     uint64_t insns;             /* instructions executed (stats) */
+    uint64_t idle_skips;        /* idle-loop slice skips (stats) */
+    uint8_t  idle_hit;          /* set when the last run ended in an idle skip */
+    /* While set, run() returns early (woke = 1) as soon as this other CPU
+     * stops sleeping (checked every 32 master clocks). */
+    const struct cpu65816 *wake_watch;
+    uint8_t  woke;
+    uint8_t  watch_n;           /* bytes polled by the current idle loop */
+    const uint8_t *watch_ptr[4];
+    uint8_t  watch_val[4];
+    uint8_t  is_scpu;           /* $4210/$4212 polls are time-dependent */
+    /* Memory only this CPU (incl. its interrupt handlers) can write: a poll
+     * loop reading only this range can sleep until an interrupt. */
+    const uint8_t *excl_lo, *excl_hi;
 #ifdef SMRPG_DEBUG_HOOKS
     /* Called before each instruction when set (host debugging only). */
     void (*exec_hook)(struct cpu65816 *c);
@@ -57,5 +72,19 @@ void cpu_reset(cpu65816_t *c);
 /* Runs until clock >= until (or the CPU is waiting/stopped, in which case
  * the clock jumps to `until`). */
 void cpu_run(cpu65816_t *c, int64_t until);
+
+/* True when a waiting==3 CPU's watched memory changed (it must run). */
+static inline int cpu_watch_fired(const cpu65816_t *c) {
+    int i;
+    for (i = 0; i < c->watch_n; i++)
+        if (*c->watch_ptr[i] != c->watch_val[i]) return 1;
+    return 0;
+}
+
+/* True while the CPU is asleep and nothing would wake it. */
+static inline int cpu_sleeping(const cpu65816_t *c) {
+    if (!c->waiting || c->nmi_pending || c->irq_line) return 0;
+    return c->waiting != 3 || !cpu_watch_fired(c);
+}
 
 #endif
