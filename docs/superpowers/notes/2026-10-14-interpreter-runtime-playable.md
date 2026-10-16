@@ -33,7 +33,7 @@ unmeasured.
 3. `python3 tools/host/compare.py FRAME` — port vs snes9x (picture + WRAM/VRAM/BW-RAM diff).
 4. `make && tools/azahar/run.sh -c 300 -k "<keys>"` — on the 3DS build.
 
-`.cache/input_newgame.txt` reaches gameplay: START at frame 1500, A presses
+`tools/host/inputs/input_newgame.txt` reaches gameplay: START at frame 1500, A presses
 through file select, type "A", START, A on Done, then A every 150 frames.
 
 ## Things learned (also in the vault)
@@ -79,7 +79,7 @@ Budget on real hardware is roughly 33-50 Azahar-ms per core per frame.
 | Item names | ROM 0x3A46EF, 15 B each, first byte = icon glyph |
 | Mario menu portrait | ROM tiles 0x30C4C0 (3x4 tiles, rows 0x200 apart), palette colours 1-15 at 0x256AF2 |
 
-`.cache/input_menu_full.txt` drives the host build from power-on through
+`tools/host/inputs/input_menu_full.txt` drives the host build from power-on through
 the Bowser fight (target the chain, not Bowser) to Mario's Pad and through
 the X menu (opened at frame 23985). snes9x diverges from frame ~5910 (a
 counter seeded 5 frames apart); bsnes matches the port there.
