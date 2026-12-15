@@ -1,11 +1,11 @@
-STAR ROAD - TEST BUILD
-======================
+STAR ROAD 0.1.0
+===============
 
 A fan-made 3DS app that runs Super Mario RPG: Legend of the Seven Stars
 (SNES, 1996). It does NOT contain the game: you need your own copy, dumped
 from your own cartridge. Not affiliated with Nintendo or Square Enix.
 
-This is a test build. Expect bugs; please report them (see the end).
+This is an early release (0.1.0). Expect bugs; please report them (see the end).
 
 
 WHAT YOU NEED
@@ -23,15 +23,16 @@ WHAT YOU NEED
 
 SETUP
 -----
-1. Install StarRoad.cia with FBI (or copy StarRoad.3dsx to
-   sd:/3ds/).
+1. Download StarRoad.cia or StarRoad.3dsx from Releases:
+       https://github.com/SecondaryLifer/StarRoad/releases/latest
+   Install StarRoad.cia with FBI (or copy StarRoad.3dsx to sd:/3ds/).
 2. Copy your ROM into this folder on the SD card (any file name):
        sd:/3ds/StarRoad/
    The app creates the folder the first time you start it, so you can also
    start it once, then copy the ROM.
 3. Start "Star Road".
 
-If the ROM is missing or the wrong version, the bottom screen says so.
+If the ROM is missing or the wrong version, the screen says so.
 
 
 CONTROLS
@@ -62,8 +63,8 @@ OLD 3DS vs NEW 3DS
   second or two. Widescreen costs a little extra on the Old 3DS.
 
 
-CHANGES IN THIS BUILD (2nd test build)
--------------------------------------
+CHANGES IN 0.1.0
+----------------
 * Faster drawing on the New 3DS with widescreen (both extra cores draw).
 * Sound keeps playing during fast forward.
 * Party HP and flowers update live during battles.

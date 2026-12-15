@@ -197,7 +197,7 @@ $(TARGET).cia: $(TARGET).elf $(TARGET).smdh $(BANNER_BIN) $(RSF)
 	    exit 1; }
 	@echo "[makerom] -> $@"
 	@makerom -f cia -o $@ -elf $(TARGET).elf -rsf $(RSF) -DAPP_ROMFS=./$(ROMFS)/ \
-	    -major 0 -minor 0 -micro 0 \
+	    -major 0 -minor 1 -micro 0 \
 	    -icon $(TARGET).smdh -banner $(BANNER_BIN)
 
 #---------------------------------------------------------------------------------
@@ -205,7 +205,7 @@ $(TARGET).cia: $(TARGET).elf $(TARGET).smdh $(BANNER_BIN) $(RSF)
 # sdmc:/3ds/StarRoad/ (source/platform/romload.c).
 #---------------------------------------------------------------------------------
 DIST_DIR  := $(TOPDIR)/dist
-DIST_NAME := StarRoad-test-$(shell date +%Y%m%d)
+DIST_NAME ?= StarRoad-test-$(shell date +%Y%m%d)
 
 dist:
 	@echo "[dist] building ROM-free public distribution (NO_NATIVE=1)"

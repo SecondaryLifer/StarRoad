@@ -14,14 +14,15 @@ ahead of time.
 
 ## Install
 
-1. On a 3DS with custom firmware, install `StarRoad.cia` with **FBI**, or put
+1. Download `StarRoad.cia` or `StarRoad.3dsx` from [Releases](../../releases/latest).
+   On a 3DS with custom firmware, install `StarRoad.cia` with **FBI**, or put
    `StarRoad.3dsx` in `/3ds/` and start it from the Homebrew Launcher.
 2. Copy your ROM into `/3ds/StarRoad/` on the SD card. Any file name works, `.sfc` or
    `.smc`, with or without a copier header.
 3. Start Star Road from the HOME menu.
 
 For sound, the 3DS needs `/3ds/dspfirm.cdc`. If you've never made it, run the
-**DSP1** homebrew once. If the ROM is missing or the wrong version, the bottom screen
+**DSP1** homebrew once. If the ROM is missing or the wrong version, the screen
 tells you what to do.
 
 Coming from an older test build? Your old folder, with your saves and states, is

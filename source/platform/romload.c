@@ -32,25 +32,52 @@ static uint32_t crc32(const uint8_t *p, size_t n) {
     return c ^ 0xFFFFFFFFu;
 }
 
-enum { CAND_MISSING, CAND_OK, CAND_WRONG };
+enum {
+    CAND_MISSING = 0,
+    CAND_NON_ROM,
+    CAND_BAD_READ,
+    CAND_BAD_SIZE,
+    CAND_OTHER_GAME,
+    CAND_OTHER_REGION,
+    CAND_JP_REGION,
+    CAND_MODIFIED,
+    CAND_OK
+};
 
-/* Reads one file; strips a 512-byte copier header; checks size and CRC. */
+static void format_size(long sz, char *out, size_t n) {
+    if (sz < 1024 || (sz >= 4000000L && sz <= 4300000L))
+        snprintf(out, n, "%ld bytes", sz);
+    else if (sz < 1048576L)
+        snprintf(out, n, "%ld KB", sz / 1024L);
+    else
+        snprintf(out, n, "%.1f MB", (double)sz / 1048576.0);
+}
+
+/* Reads one file; strips a 512-byte copier header; checks size, header and CRC. */
 static int try_file(const char *path, uint8_t **out, uint32_t *crc_out, long *size_out) {
     FILE *f = fopen(path, "rb");
     if (!f) return CAND_MISSING;
-    fseek(f, 0, SEEK_END);
+    if (fseek(f, 0, SEEK_END) != 0) { fclose(f); return CAND_BAD_READ; }
     long sz = ftell(f);
-    fseek(f, 0, SEEK_SET);
+    if (sz < 0 || fseek(f, 0, SEEK_SET) != 0) { fclose(f); return CAND_BAD_READ; }
     *size_out = sz;
+    *crc_out = 0;
+    if (sz == 0 || (sz % 1024 != 0 && sz % 1024 != 512)) {
+        fclose(f);
+        return CAND_NON_ROM;
+    }
     long skip = (sz % 1024 == 512) ? 512 : 0;
     if (sz - skip != (long)ROM_SIZE) {
         fclose(f);
-        *crc_out = 0;
-        return CAND_WRONG;
+        return CAND_BAD_SIZE;
     }
     uint8_t *buf = (uint8_t *)malloc(ROM_SIZE);
     if (!buf) { fclose(f); return CAND_MISSING; }
-    fseek(f, skip, SEEK_SET);
+    if (skip && fseek(f, skip, SEEK_SET) != 0) {
+        free(buf);
+        fclose(f);
+        return CAND_BAD_READ;
+    }
     /* Read in pieces: one huge FS request is slow and has upset real
      * hardware in other ports. */
     size_t got = 0;
@@ -61,11 +88,20 @@ static int try_file(const char *path, uint8_t **out, uint32_t *crc_out, long *si
         got += r;
     }
     fclose(f);
-    if (got != ROM_SIZE) { free(buf); return CAND_WRONG; }
+    if (got != ROM_SIZE) { free(buf); return CAND_BAD_READ; }
     *crc_out = crc32(buf, ROM_SIZE);
-    if (*crc_out != ROM_CRC32) { free(buf); return CAND_WRONG; }
-    *out = buf;
-    return CAND_OK;
+    if (*crc_out == ROM_CRC32) {
+        *out = buf;
+        return CAND_OK;
+    }
+    /* Headerless SA-1 internal header at 0x7FC0: title + region byte. */
+    int is_smrpg = memcmp(buf + 0x7FC0, "SUPER MARIO RPG", 15) == 0;
+    uint8_t region = buf[0x7FD9];
+    free(buf);
+    if (!is_smrpg) return CAND_OTHER_GAME;
+    if (region == 0x00) return CAND_JP_REGION;
+    if (region != 0x01) return CAND_OTHER_REGION;
+    return CAND_MODIFIED;
 }
 
 static int has_rom_ext(const char *name) {
@@ -78,6 +114,7 @@ uint8_t *rom_load(size_t *size, char *msg, size_t msg_len) {
     uint32_t crc = 0;
     long fsize = 0;
     char wrong[300] = "";
+    int wrong_kind = CAND_MISSING;
     uint32_t wrong_crc = 0;
     long wrong_size = 0;
 
@@ -96,7 +133,7 @@ uint8_t *rom_load(size_t *size, char *msg, size_t msg_len) {
     if (d) {
         struct dirent *e;
         while ((e = readdir(d)) != NULL) {
-            if (!has_rom_ext(e->d_name)) continue;
+            if (e->d_name[0] == '.' || !has_rom_ext(e->d_name)) continue;
             char path[300];
             snprintf(path, sizeof path, ROM_DIR "/%s", e->d_name);
             int r = try_file(path, &rom, &crc, &fsize);
@@ -107,7 +144,8 @@ uint8_t *rom_load(size_t *size, char *msg, size_t msg_len) {
                 *size = ROM_SIZE;
                 return rom;
             }
-            if (r == CAND_WRONG && !wrong[0]) {
+            if (r > wrong_kind) {
+                wrong_kind = r;
                 snprintf(wrong, sizeof wrong, "%s", e->d_name);
                 wrong_crc = crc;
                 wrong_size = fsize;
@@ -116,16 +154,62 @@ uint8_t *rom_load(size_t *size, char *msg, size_t msg_len) {
         closedir(d);
     }
 
-    if (wrong[0]) {
-        if (wrong_size % 1024 != 0 && wrong_size % 1024 != 512)
-            snprintf(msg, msg_len, "\"%.40s\" is not a SNES ROM\n(%ld bytes).\nNeeded: Super Mario RPG (USA),\n4 MB .sfc or .smc.", wrong, wrong_size);
-        else if (wrong_crc == 0)
-            snprintf(msg, msg_len, "\"%.40s\" has the wrong size\n(%ld bytes, needs 4 MB).\nNeeded: Super Mario RPG (USA).", wrong, wrong_size);
-        else
-            snprintf(msg, msg_len, "\"%.40s\" is a different version\n(CRC32 %08lX).\nNeeded: Super Mario RPG (USA),\nCRC32 %08X.", wrong, (unsigned long)wrong_crc, ROM_CRC32);
-        dbg_log("[rom] rejected %s (size %ld crc %08lX)", wrong, wrong_size, (unsigned long)wrong_crc);
+    if (wrong_kind != CAND_MISSING) {
+        char sz_str[24];
+        char detail[80];
+        const char *reason;
+        format_size(wrong_size, sz_str, sizeof sz_str);
+        switch (wrong_kind) {
+        case CAND_NON_ROM:
+            reason = "Not a SNES ROM";
+            snprintf(detail, sizeof detail, "\"%.24s\" (%s)", wrong, sz_str);
+            break;
+        case CAND_BAD_SIZE:
+            reason = "Wrong file size";
+            snprintf(detail, sizeof detail, "\"%.20s\" (%s, needs 4 MB)", wrong, sz_str);
+            break;
+        case CAND_BAD_READ:
+            reason = "Could not read ROM file";
+            snprintf(detail, sizeof detail, "\"%.28s\"", wrong);
+            break;
+        case CAND_OTHER_GAME:
+            reason = "This is not Super Mario RPG";
+            snprintf(detail, sizeof detail, "\"%.20s\" (CRC32 %08lX)", wrong, (unsigned long)wrong_crc);
+            break;
+        case CAND_JP_REGION:
+            reason = "Japanese ROM is not supported";
+            snprintf(detail, sizeof detail, "\"%.20s\" (needs USA version)", wrong);
+            break;
+        case CAND_OTHER_REGION:
+            reason = "Only the USA ROM is supported";
+            snprintf(detail, sizeof detail, "\"%.20s\" (CRC32 %08lX)", wrong, (unsigned long)wrong_crc);
+            break;
+        default:
+            reason = "ROM is modified or damaged";
+            snprintf(detail, sizeof detail, "CRC32 %08lX (needs %08X)", (unsigned long)wrong_crc, ROM_CRC32);
+            break;
+        }
+        snprintf(msg, msg_len,
+                 "%s\n"
+                 "%s\n"
+                 "\n"
+                 "Put Super Mario RPG (USA) in:\n"
+                 "/3ds/StarRoad/\n"
+                 "Any file name (.sfc or .smc, 4 MB)\n"
+                 "USA version (CRC32 %08X)",
+                 reason, detail, ROM_CRC32);
+        dbg_log("[rom] rejected %s (kind %d size %ld crc %08lX)",
+                wrong, wrong_kind, wrong_size, (unsigned long)wrong_crc);
     } else {
-        snprintf(msg, msg_len, "No ROM found.\nCopy your Super Mario RPG (USA)\ndump (.sfc or .smc) to the SD card:\n/3ds/StarRoad/");
+        snprintf(msg, msg_len,
+                 "No ROM found\n"
+                 "\n"
+                 "Put your own Super Mario RPG (USA)\n"
+                 "ROM on the SD card in:\n"
+                 "/3ds/StarRoad/\n"
+                 "Any file name (.sfc or .smc, 4 MB)\n"
+                 "USA version (CRC32 %08X)",
+                 ROM_CRC32);
         dbg_log("[rom] none in " ROM_DIR);
     }
     return NULL;

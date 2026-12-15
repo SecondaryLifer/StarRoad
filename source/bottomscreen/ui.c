@@ -8,6 +8,7 @@
 #include "platform/video.h"
 
 #include <3ds.h>
+#include <math.h>
 #include <stdio.h>
 #include <string.h>
 #include <time.h>
@@ -26,6 +27,7 @@ static bool s_gs_valid;
 static int  s_gs_count;
 static bool s_native_avail;
 static bool s_new3ds;
+static bool s_has_error;
 
 /* Settings rows (PAGE_SETTINGS), top to bottom: 7 rows fit cleanly above TAB_Y=212. */
 enum {
@@ -82,7 +84,10 @@ static u64  s_note_at;
 #define COL_FP_HI       C2D_Color32(0xF8, 0xD8, 0x58, 0xFF)
 #define COL_FP_LO       C2D_Color32(0xC8, 0x90, 0x24, 0xFF)
 
-static C2D_TextBuf s_sysbuf;    /* system font fallback if the ROM font is missing */
+#define SYS_FONT_SCALE 0.45f
+static C2D_TextBuf s_sysbuf;    /* system font fallback on the bottom screen */
+static C2D_TextBuf s_topbuf;    /* top-screen notice text buffer */
+static C2D_TextBuf s_measbuf;   /* scratch buffer for system-font width measurement */
 
 /* Stone backdrop: a 64x64 grey value-noise tile, repeated. */
 #define BG_TILE 64
@@ -128,13 +133,17 @@ static void make_backdrop(void) {
 }
 
 void ui_init(void) {
-    s_sysbuf = C2D_TextBufNew(256);
+    s_sysbuf  = C2D_TextBufNew(1024);
+    s_topbuf  = C2D_TextBufNew(512);
+    s_measbuf = C2D_TextBufNew(128);
     s_native_avail = snes_native_available() != 0;
     APT_CheckNew3DS(&s_new3ds);
     make_backdrop();
 }
 
 void ui_fini(void) {
+    C2D_TextBufDelete(s_measbuf);
+    C2D_TextBufDelete(s_topbuf);
     C2D_TextBufDelete(s_sysbuf);
     if (s_bg_ok) C3D_TexDelete(&s_bg);
     s_bg_ok = false;
@@ -212,6 +221,17 @@ static void window(float x, float y, float w, float h) {
         }
 }
 
+static void draw_backdrop(float scr_w) {
+    if (!s_bg_ok) {
+        rect(0.0f, 0.0f, scr_w, (float)SCR_H, COL_BG);
+        return;
+    }
+    C2D_Image bg = { &s_bg, &s_bg_sub };
+    for (int y = 0; y < SCR_H; y += BG_TILE)
+        for (int x = 0; x < (int)scr_w; x += BG_TILE)
+            C2D_DrawImageAt(bg, (float)x, (float)y, 0.5f, NULL, 1.0f, 1.0f);
+}
+
 static void text(const char *s, float x, float y, u32 c) {
     if (game_font_ok()) {
         game_font_draw(s, x, y, 1.0f, c, COL_INK);
@@ -219,11 +239,19 @@ static void text(const char *s, float x, float y, u32 c) {
     }
     C2D_Text t;
     C2D_TextParse(&t, s_sysbuf, s);
-    C2D_DrawText(&t, C2D_WithColor, x, y - 2, 0.5f, 0.45f, 0.45f, c);
+    C2D_TextOptimize(&t);
+    C2D_DrawText(&t, C2D_WithColor, x + 1.0f, y - 1.0f, 0.5f, SYS_FONT_SCALE, SYS_FONT_SCALE, COL_INK);
+    C2D_DrawText(&t, C2D_WithColor, x, y - 2.0f, 0.5f, SYS_FONT_SCALE, SYS_FONT_SCALE, c);
 }
 
 static int text_w(const char *s) {
-    return game_font_ok() ? game_font_width(s) : (int)(strlen(s) * 6);
+    if (game_font_ok()) return game_font_width(s);
+    C2D_Text t;
+    float w = 0.0f, h = 0.0f;
+    C2D_TextBufClear(s_measbuf);
+    C2D_TextParse(&t, s_measbuf, s);
+    C2D_TextGetDimensions(&t, SYS_FONT_SCALE, SYS_FONT_SCALE, &w, &h);
+    return (int)(w + 0.5f);
 }
 
 static void text_right(const char *s, float right, float y, u32 c) {
@@ -493,28 +521,135 @@ static ui_action_t tap_states(int x, int y) {
     return act;
 }
 
+static float sys_text_measure(C2D_TextBuf buf, C2D_Text *t, const char *s,
+                              float sc, float max_w, float *out_sx) {
+    float w = 0.0f, h = 0.0f;
+    C2D_TextParse(t, buf, s);
+    C2D_TextOptimize(t);
+    C2D_TextGetDimensions(t, sc, sc, &w, &h);
+    float sx = sc;
+    if (max_w > 0.0f && w > max_w) {
+        sx = sc * (max_w / w);
+        w = max_w;
+    }
+    if (out_sx) *out_sx = sx;
+    return w;
+}
+
+static void sys_text_center(C2D_TextBuf buf, const char *s, float cx, float y,
+                            float sc, float max_w, u32 col) {
+    if (!s || !s[0]) return;
+    C2D_Text t;
+    float sx = sc;
+    float w = sys_text_measure(buf, &t, s, sc, max_w, &sx);
+    float x = floorf(cx - w * 0.5f + 0.5f);
+    float yy = floorf(y + 0.5f);
+    C2D_DrawText(&t, C2D_WithColor, x + 1.0f, yy + 1.0f, 0.5f, sx, sc, COL_INK);
+    C2D_DrawText(&t, C2D_WithColor, x, yy, 0.5f, sx, sc, col);
+}
+
+/* Missing-ROM / boot-problem screen, drawn on both screens in the game's
+ * window style when no usable ROM was found. */
+static void draw_notice_screen(float scr_w, C2D_TextBuf buf, const char *error) {
+    bool wide = scr_w > 340.0f;
+    float wx = wide ? 20.0f : 8.0f;
+    float wy = 8.0f;
+    float ww = scr_w - 2.0f * wx;
+    float wh = 224.0f;
+    float cx = scr_w * 0.5f;
+    float max_w = ww - 24.0f;
+
+    C2D_TextBufClear(buf);
+    draw_backdrop(scr_w);
+    rect(wx + 4.0f, wy + 4.0f, ww - 8.0f, wh - 8.0f, C2D_Color32(0x16, 0x18, 0x28, 0x78));
+    window(wx, wy, ww, wh);
+
+    sys_text_center(buf, "Star Road", cx, 14.0f, wide ? 0.76f : 0.72f, max_w, COL_WHITE);
+    rect(wx + 16.0f, 42.0f, ww - 32.0f, 1.0f, COL_INK);
+    rect(wx + 16.0f, 43.0f, ww - 32.0f, 1.0f, C2D_Color32(0x90, 0x90, 0xB8, 0x48));
+
+    char lines[8][64];
+    int n_lines = 0;
+    const char *p = (error && error[0]) ? error : "No ROM found";
+    while (*p && n_lines < 8) {
+        const char *nl = strchr(p, '\n');
+        size_t len = nl ? (size_t)(nl - p) : strlen(p);
+        size_t copy = len < sizeof lines[0] - 1 ? len : sizeof lines[0] - 1;
+        memcpy(lines[n_lines], p, copy);
+        lines[n_lines][copy] = '\0';
+        n_lines++;
+        if (!nl) break;
+        p = nl + 1;
+    }
+
+    float steps[8];
+    float scales[8];
+    u32   cols[8];
+    float total_h = 0.0f;
+    for (int i = 0; i < n_lines; i++) {
+        const char *ln = lines[i];
+        bool next_is_path = (i + 1 < n_lines) && lines[i + 1][0] == '/';
+        if (!ln[0]) {
+            scales[i] = 0.0f;
+            cols[i]   = 0;
+            steps[i]  = 6.0f;
+        } else if (i == 0) {
+            scales[i] = wide ? 0.60f : 0.56f;
+            cols[i]   = COL_LOW;
+            steps[i]  = 20.0f;
+        } else if (ln[0] == '/') {
+            scales[i] = wide ? 0.56f : 0.54f;
+            cols[i]   = COL_FP_HI;
+            steps[i]  = 25.0f;
+        } else if ((i == 1 && n_lines > 2 && lines[2][0] == '\0') ||
+                   !strncmp(ln, "USA version", 11) || !strncmp(ln, "CRC32", 5)) {
+            scales[i] = wide ? 0.46f : 0.44f;
+            cols[i]   = COL_DIM;
+            steps[i]  = 16.0f;
+        } else {
+            scales[i] = wide ? 0.50f : 0.47f;
+            cols[i]   = COL_TEXT;
+            steps[i]  = next_is_path ? 19.0f : 17.0f;
+        }
+        total_h += (i + 1 == n_lines && ln[0] && ln[0] != '/') ? 15.0f : steps[i];
+    }
+
+    float band_top = 45.0f, band_h = 151.0f;
+    float y = band_top + (total_h < band_h ? (band_h - total_h) * 0.5f : 2.0f);
+    for (int i = 0; i < n_lines; i++) {
+        const char *ln = lines[i];
+        if (!ln[0]) {
+            y += steps[i];
+            continue;
+        }
+        if (ln[0] == '/') {
+            C2D_Text t;
+            float sx = scales[i];
+            float tw = sys_text_measure(buf, &t, ln, scales[i], max_w - 28.0f, &sx);
+            float bw = floorf(tw + 28.0f + 0.5f);
+            float bh = 20.0f;
+            float bx = floorf(cx - bw * 0.5f + 0.5f);
+            float by = floorf(y + 0.5f);
+            rect(bx, by, bw, bh, COL_INK);
+            rect(bx + 1.0f, by + 1.0f, bw - 2.0f, bh - 2.0f, COL_BAR_BG);
+            float tx = floorf(cx - tw * 0.5f + 0.5f);
+            float ty = by + 1.0f;
+            C2D_DrawText(&t, C2D_WithColor, tx + 1.0f, ty + 1.0f, 0.5f, sx, scales[i], COL_INK);
+            C2D_DrawText(&t, C2D_WithColor, tx, ty, 0.5f, sx, scales[i], cols[i]);
+        } else {
+            sys_text_center(buf, ln, cx, y, scales[i], max_w, cols[i]);
+        }
+        y += steps[i];
+    }
+
+    rect(wx + 16.0f, 198.0f, ww - 32.0f, 1.0f, COL_INK);
+    rect(wx + 16.0f, 199.0f, ww - 32.0f, 1.0f, C2D_Color32(0x90, 0x90, 0xB8, 0x48));
+    sys_text_center(buf, "Press START + SELECT to exit", cx, 203.0f, wide ? 0.48f : 0.46f, max_w, COL_DIM);
+}
+
 void ui_draw_top_notice(C3D_RenderTarget *top, const char *error) {
     (void)top;   /* the scene is already open on the top screen */
-    static const char *const lines[] = {
-        "Star Road",
-        "",
-        "This app needs your own copy of the game.",
-        "See the bottom screen for what to do.",
-        "",
-        "START + SELECT quits",
-    };
-    C2D_TextBufClear(s_sysbuf);
-    for (unsigned i = 0; i < sizeof lines / sizeof lines[0]; i++) {
-        if (!lines[i][0]) continue;
-        C2D_Text t;
-        C2D_TextParse(&t, s_sysbuf, lines[i]);
-        C2D_TextOptimize(&t);
-        float w = 0, h = 0, sc = i == 0 ? 0.8f : 0.55f;
-        C2D_TextGetDimensions(&t, sc, sc, &w, &h);
-        C2D_DrawText(&t, C2D_WithColor, (400.0f - w) / 2.0f, 60.0f + i * 22.0f, 0.5f, sc, sc,
-                     i == 0 ? COL_WHITE : COL_DIM);
-    }
-    (void)error;
+    draw_notice_screen(400.0f, s_topbuf, error);
 }
 
 void ui_notify(const char *msg) {
@@ -523,6 +658,7 @@ void ui_notify(const char *msg) {
 }
 
 void ui_cycle_page(int delta) {
+    if (s_has_error) return;
     int p = (s_page + (delta % PAGE_COUNT) + PAGE_COUNT) % PAGE_COUNT;
     s_page = p;
     if (s_page == PAGE_STATES) savestate_scan();
@@ -571,6 +707,7 @@ static void draw_tabs(void) {
 
 ui_action_t ui_tap(int x, int y) {
     ui_action_t none = { UI_ACT_NONE, 0 };
+    if (s_has_error) return none;
     if (y >= TAB_Y) {
         int p = x * PAGE_COUNT / SCR_W;
         if (p >= 0 && p < PAGE_COUNT) s_page = p;
@@ -633,16 +770,17 @@ void ui_draw(C3D_RenderTarget *bottom, const game_state_t *gs, const ui_stats_t 
     s_gs_count = gs->count;
     s_native_avail = st->native_available;
     s_new3ds = st->new3ds;
+    s_has_error = st->error != NULL;
 
-    C2D_TextBufClear(s_sysbuf);
     C2D_TargetClear(bottom, COL_BG);
     C2D_SceneBegin(bottom);
-    if (s_bg_ok) {
-        C2D_Image bg = { &s_bg, &s_bg_sub };
-        for (int y = 0; y < SCR_H; y += BG_TILE)
-            for (int x = 0; x < SCR_W; x += BG_TILE)
-                C2D_DrawImageAt(bg, (float)x, (float)y, 0.5f, NULL, 1.0f, 1.0f);
+    if (st->error) {
+        draw_notice_screen((float)SCR_W, s_sysbuf, st->error);
+        return;
     }
+
+    C2D_TextBufClear(s_sysbuf);
+    draw_backdrop((float)SCR_W);
 
     if (s_page != PAGE_ITEMS && g_settings.show_fps) {
         snprintf(s, sizeof s, "%.1f fps%s", (double)st->fps, st->fast_forward ? " >>" : "");
@@ -651,31 +789,14 @@ void ui_draw(C3D_RenderTarget *bottom, const game_state_t *gs, const ui_stats_t 
         text_right(">>", 310, 2, COL_TEXT);
     }
 
-    switch (st->error ? -1 : s_page) {
+    switch (s_page) {
     case PAGE_PARTY:    draw_party(gs); break;
     case PAGE_ITEMS:    draw_items(gs); break;
     case PAGE_STATES:   draw_states(); break;
     case PAGE_SETTINGS: draw_settings(); break;
     case PAGE_INFO:     draw_info(st, gs); break;
     }
-    if (st->error) {
-        /* Can't start (no or wrong ROM): the explanation, line by line,
-         * over whatever page is open. */
-        char line[64];
-        const char *p = st->error;
-        float y = 104;
-        window(8, 92, 304, 114);
-        while (*p && y < 196) {
-            const char *nl = strchr(p, '\n');
-            size_t n = nl ? (size_t)(nl - p) : strlen(p);
-            if (n >= sizeof line) n = sizeof line - 1;
-            memcpy(line, p, n);
-            line[n] = 0;
-            text_center(line, SCR_W / 2.0f, y, y == 104 ? COL_LOW : COL_TEXT);
-            y += 16;
-            p += n + (nl ? 1 : 0);
-        }
-    } else if (s_note[0] && osGetTime() - s_note_at < NOTE_MS) {
+    if (s_note[0] && osGetTime() - s_note_at < NOTE_MS) {
         rect(64, 186, 192, 20, COL_BG);           /* windows are see-through */
         window(60, 182, 200, 28);
         text_center(s_note, SCR_W / 2.0f, 190, COL_TEXT);

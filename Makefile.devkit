@@ -47,8 +47,8 @@ INCLUDES := include source
 ROMFS    ?= romfs
 
 APP_TITLE       := Star Road
-APP_DESCRIPTION := Test build - needs your own ROM
-APP_AUTHOR      := nekomian
+APP_DESCRIPTION := Native 3DS port - bring your own ROM
+APP_AUTHOR      := SecondaryLifer
 
 # Original icon (tools/make_art.py).
 APP_ICON        := $(TOPDIR)/assets/icon.png
