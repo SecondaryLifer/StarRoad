@@ -1,13 +1,14 @@
 # Star Road
 
-<p align="center">
-  <img src="assets/hero.png" width="880" alt="Star Road: a little floating island at night with a road of golden stars and seven coloured stars rising into the sky">
-</p>
-
 A native Nintendo 3DS port of **Super Mario RPG: Legend of the Seven Stars** (SNES, 1996).
 It isn't a general SNES emulator: it runs on a small runtime written for this one
 cartridge, and most of the game's heaviest code is translated to native 3DS code
 ahead of time.
+
+<p align="center">
+  <img src="docs/screenshots/field.png" width="380" alt="Mario in the hall of Bowser's Keep on the wide top screen; on the bottom screen the Party tab with his HP, flowers, coins and where he is">
+  <img src="docs/screenshots/keep.png" width="380" alt="Mario crossing the bridge to Bowser's Keep; on the bottom screen his full stats and equipment">
+</p>
 
 **Star Road contains no game data.** You need your own ROM of the USA version.
 
@@ -65,21 +66,6 @@ tested a lot in the Azahar emulator in both New 3DS and Old 3DS modes. It hasn't
 much time on real consoles yet, so expect the original 3DS in particular to need some
 tuning. Bug reports are very welcome.
 
-## Building
-
-See [BUILDING.md](BUILDING.md). Everything builds in the devkitARM Docker image (or a
-local devkitPro install) and needs your own USA ROM at `user/smrpg.sfc`.
-
-```bash
-git submodule update --init --recursive
-make          # your own build, with your ROM inside: keep it to yourself
-make dist     # a ROM-free StarRoad .cia / .3dsx that loads the ROM from the SD card
-```
-
-`tools/serve_cia.sh` shows a QR code so FBI can install your build over Wi-Fi. If
-you're curious how it all works under the hood, see
-[docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
-
 ## Layout
 
 | | |
@@ -88,20 +74,18 @@ you're curious how it all works under the hood, see
 | `source/platform/`, `source/bottomscreen/` | the 3DS side: video, audio, saves, settings, the touch screen |
 | `tools/` | ROM extraction, the code translator, test and benchmark scripts |
 | `docs/` | the player readme and the technical notes |
+| `BUILDING.md` | how to build it yourself |
 
 ## Credits
 
 - [Yoshifanatic1's disassembly](https://github.com/Yoshifanatic1/Super-Mario-RPG-Disassembly),
   used as a reference.
-- The header art, HOME Menu banner, icon and jingle are original and drawn from code
-  by `tools/make_art.py`.
 
 ## Legal
 
 Star Road is a fan project. It is not affiliated with or endorsed by Nintendo or
 Square Enix. *Super Mario RPG* is a trademark of Nintendo. This repository and the
 ROM-free builds contain no game data: graphics, music and text are read from the
-player's own ROM. A build made with `make` has your ROM inside and is for you only;
-please don't share it.
+player's own ROM. The screenshots show the game running on the port.
 
 Some code has been generated / checked using LLMs.
