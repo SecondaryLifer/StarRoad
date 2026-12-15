@@ -179,7 +179,7 @@ void apu_run(apu_t *a, int32_t spc_cycles)
         int32_t c;
         if (a->cpu.halted) {
             c = a->debt;           /* clock keeps running, CPU does not */
-        } else {
+        } else if (!(c = spc700_idle_skip(a, a->debt))) {
             c = spc700_step(a);
         }
         a->debt -= c;

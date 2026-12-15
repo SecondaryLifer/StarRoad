@@ -1,12 +1,13 @@
-/* Top-screen video: SNES BGR555 framebuffer -> PICA200 texture -> quad.
+/* Top-screen video: RGB565 picture from render.c -> PICA200 texture -> quad.
  *
  * Pipeline per frame:
- *   1. BGR555 -> RGB565 through a 32K-entry LUT into a linear 256x256 buffer
- *   2. GX_DisplayTransfer (linear -> tiled, vertical flip) into a 256x256
- *      RGB565 texture
- *   3. citro2d draws it on the 400x240 top screen: 4:3 (320x240), stretched
- *      (400x240) or 1:1 centred. The scaled modes go through a 2x nearest
- *      prescale and a bilinear downscale (see video.c).
+ *   1. render.c converts the SNES picture (256 or, in widescreen, 320 px
+ *      wide) to RGB565 in linear memory, 512 px stride
+ *   2. GX_DisplayTransfer (linear -> tiled) into a 512x256 RGB565 texture
+ *   3. citro2d draws it on the 400x240 top screen: 4:3 (256 -> 320 px wide),
+ *      stretched (400), or 1:1 centred. A widescreen picture (320 px) is
+ *      400x240 in the scaled modes. The scaled modes go through a 2x
+ *      nearest prescale and a bilinear downscale.
  */
 #ifndef SMRPG_PLATFORM_VIDEO_H
 #define SMRPG_PLATFORM_VIDEO_H
@@ -15,16 +16,15 @@
 #include <stdint.h>
 #include <citro2d.h>
 
+#define VIDEO_TEX_W 512   /* stride of the pictures video_upload_rgb565 takes */
+#define VIDEO_TEX_H 256
+
 bool video_init(void);
 void video_fini(void);
 
-/* Convert + transfer. Call between C3D_FrameBegin and C3D_FrameEnd (the
- * transfer is then queued after the previous frame's draws). */
-void video_upload(const uint16_t *fb_bgr555, int lines);
-
-/* Transfer an already converted 256-wide RGB565 picture in linear memory
- * (see render.c). Same timing rules as video_upload. */
-void video_upload_rgb565(const uint16_t *rgb565_linear, int lines);
+/* Picture: `width` x `lines` RGB565 in linear memory, VIDEO_TEX_W stride,
+ * VIDEO_TEX_W x VIDEO_TEX_H allocated. */
+void video_upload_rgb565(const uint16_t *rgb565_linear, int width, int lines);
 
 typedef enum {
     VIDEO_SCALE_4_3,
@@ -33,12 +33,9 @@ typedef enum {
     VIDEO_SCALE_COUNT
 } video_scale_t;
 
-/* Current mode, from g_settings.scale (settings.c). */
 video_scale_t video_scale(void);
 const char *video_scale_name(video_scale_t m);
 
-/* Clear the top screen and draw the last uploaded frame. Leaves the top
- * screen as the current scene. */
 void video_draw(C3D_RenderTarget *top, bool have_frame);
 
 #endif

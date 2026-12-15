@@ -101,9 +101,24 @@ struct snes {
     /* Deferred rendering: double-buffered PPU command logs + render PPU. */
     int        deferred;
     ppu_t     *rppu;
+    ppu_t     *rppu2;            /* second render PPU (split rendering) */
     uint32_t  *plog[2];
     uint32_t   plog_cap[2], plog_len[2];
+    uint32_t   plog_frame_at[2];  /* index of the newest PLOG_FRAME */
     int        plog_cur;
+
+    /* Widescreen (render-side only; see ws.c). */
+    int        ws_pad;
+    struct {
+        int8_t   ml;              /* room-map layer matched to this BG, -1 none */
+        int16_t  dx, dy;          /* world tile = unwrapped screen tile + d */
+        uint32_t retry_at;        /* frame of the next search after a miss */
+        uint8_t  fails;           /* searches in a row that found nothing */
+        uint8_t  bgsc;            /* tilemap setup the state is for */
+    } ws_cal[3];
+    uint16_t   ws_room;           /* room id ($3030) the calibration is for */
+    uint8_t    ws_wide;           /* current frames are shown wide */
+    uint8_t    ws_good, ws_bad;   /* hysteresis counters */
 
     /* Profiling (optional). */
     uint64_t (*prof_tick)(void);
@@ -119,7 +134,18 @@ struct snes {
     void (*ppu_write_hook)(snes_t *s, int line, int dot, uint8_t reg, uint8_t v);
 };
 
+/* Render log entries (snes.c, ws.c). */
+enum { PLOG_WRITE = 0, PLOG_READ, PLOG_LINE, PLOG_FRAME, PLOG_VBLANK,
+       PLOG_WSHDR, PLOG_WSCOL, PLOG_WSDATA };
+#define PLOG(op, a, b) (((uint32_t)(op) << 24) | ((uint32_t)(a) << 8) | (uint32_t)(b))
+
 /* snes.c */
+void    snes_plog_push(snes_t *s, uint32_t e);
+
+/* ws.c */
+void    ws_capture(snes_t *s);
+void    ws_reset(snes_t *s);
+
 uint8_t snes_cpu_bus_peek(snes_t *s, uint32_t addr);   /* DMA A-bus read */
 void    snes_cpu_bus_poke(snes_t *s, uint32_t addr, uint8_t v);
 void    snes_update_cpu_irq(snes_t *s);

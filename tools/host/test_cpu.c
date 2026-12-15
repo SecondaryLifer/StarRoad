@@ -70,7 +70,18 @@ int main(int argc, char **argv) {
                 c.waiting = c.stopped = 0;
                 c.nmi_pending = 0; c.irq_line = 0;
                 c.clock = 0;
-                cpu_run(&c, 1);
+                if (op == 0x44 || op == 0x54) {
+                    /* SingleStepTests caps MVP/MVN at 100 cycles (14 complete
+                     * 7-cycle transfers + 2 instruction fetches of the 15th). */
+                    int rem = ncyc % 7;
+                    cpu_run(&c, ncyc - rem);
+                    if (rem && c.a != 0xFFFF) {
+                        c.pc = (uint16_t)(c.pc + rem);
+                        c.clock += rem;
+                    }
+                } else {
+                    cpu_run(&c, 1);
+                }
                 int ok = c.pc == rf.pc && c.s == rf.s && c.p == rf.p && c.a == rf.a &&
                          c.x == rf.x && c.y == rf.y && c.db == rf.dbr && c.d == rf.d &&
                          c.pb == rf.pbr && c.e == rf.e;
@@ -101,5 +112,5 @@ int main(int argc, char **argv) {
     for (int i = 0; i < 512; i++) if (op_fail[i]) bad_ops++;
     printf("%ld tests, %ld state failures (%d opcode/mode files), %ld cycle mismatches\n",
            total, fails, bad_ops, cyc_fails);
-    return fails ? 1 : 0;
+    return (fails || (check_cycles && cyc_fails)) ? 1 : 0;
 }

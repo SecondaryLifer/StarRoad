@@ -18,7 +18,7 @@ TitleInfo:
 # the .cia pipeline needs an explicit RootPath here. Path is repo-relative
 # because the Makefile runs makerom from the repo root.
 RomFs:
-  RootPath: ./romfs/
+  RootPath: $(APP_ROMFS)
 
 Option:
   UseOnSD                 : true
@@ -53,8 +53,12 @@ AccessControlInfo:
   MemoryMapping:
     - 1f000000-1f5fffff:r # VRAM
 
+  # Main thread on core 0; cores 0 and 1 allowed: on an Old 3DS the PPU
+  # worker runs on core 1 (system core share via APT_SetAppCpuTimeLimit),
+  # and the kernel checks thread cores against this mask. The New 3DS
+  # extra core (2) is outside the 2-bit mask and works regardless.
   IdealProcessor                : 0
-  AffinityMask                  : 1
+  AffinityMask                  : 3
 
   Priority                      : 16
 

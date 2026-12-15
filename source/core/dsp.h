@@ -65,7 +65,8 @@ typedef struct dsp {
     int32_t     echo_offset;
     int32_t     echo_length;
     int32_t     noise;             /* 15-bit LFSR */
-    uint16_t    rate_ctr[32];      /* per-rate phase of the global counter */
+    uint16_t    rate_k;            /* samples since reset, mod 0x7800 */
+    uint32_t    rate_mask;         /* bit r: rate r fires this sample */
     uint8_t     t_esa;
     uint8_t     every_other;
     uint8_t     kon;

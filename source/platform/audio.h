@@ -23,7 +23,9 @@ typedef struct {
 
 bool audio_init(void);
 void audio_fini(void);
-void audio_pump(snes_t *s);
+/* speed = 1 normal; N > 1 (fast-forward) keeps every Nth sample, so the
+ * sound plays sped up instead of piling up; 0 drains and discards. */
+void audio_pump(snes_t *s, int speed);
 const audio_stats_t *audio_stats(void);
 
 #endif

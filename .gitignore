@@ -1,8 +1,12 @@
-# User-supplied ROM and extracted assets — never commit Nintendo IP
+# User-supplied ROM, saves, and extracted assets — never commit Nintendo IP
 user/*
 !user/.gitkeep
 romfs/*
 !romfs/.gitkeep
+*.sfc
+*.smc
+*.srm
+*.sav
 
 # devkitPro build output
 build/
@@ -18,16 +22,21 @@ __pycache__/
 *.pyc
 .pytest_cache/
 
-# Generated transpiler output is regenerable; gitignore for now and
-# revisit when stable (M1+). Until then re-run `make transpile`.
+# Generated transpiler / SA-1 AOT output (contains ROM-derived constants)
 source/game/generated/*
 !source/game/generated/.gitkeep
 
-# Editor noise
+# Editor / agent / debug noise
 .vscode/
 .idea/
+.claude/
 *.swp
 .DS_Store
+frame_*.ppm
+gmon.out
 
 # Local caches: reference cores, test vectors, run output
 .cache/
+
+# Public test packages (make dist)
+dist/

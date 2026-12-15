@@ -24,35 +24,43 @@ BUILD    := build
 # Azahar while the core is in flux. Objects of both variants share build/;
 # a stamp file forces a relink whenever the variant changes.
 STUB_CORE ?= 0
+NO_NATIVE ?= 0
 ifeq ($(STUB_CORE),1)
   CORE_DIR     := tools/azahar/stubcore
   CORE_VARIANT := stub
+  NO_NATIVE    := 1
 else
   CORE_DIR     := source/core
   CORE_VARIANT := core
 endif
 
 SOURCES  := source source/platform source/bottomscreen $(CORE_DIR)
+ifneq ($(NO_NATIVE),1)
+  ifneq ($(wildcard $(TOPDIR)/source/game/generated/*.c),)
+    SOURCES      += source/game/generated
+    NATIVE_FLAGS := -DSMRPG_NATIVE
+    CORE_VARIANT := $(CORE_VARIANT)-native
+  endif
+endif
 DATA     := data
 INCLUDES := include source
-ROMFS    := romfs
+ROMFS    ?= romfs
 
-APP_TITLE       := SMRPG 3DS
-APP_DESCRIPTION := Super Mario RPG on a native SNES+SA-1 runtime
+APP_TITLE       := Super Mario RPG 3DS
+APP_DESCRIPTION := Test build - needs your own ROM
 APP_AUTHOR      := nekomian
 
-# Use devkitPro's default icon for now -- swap in a real 48x48 icon.png later
-# and set APP_ICON to point at it.
-APP_ICON        := $(DEVKITPRO)/libctru/default_icon.png
+# Original icon (tools/make_art.py).
+APP_ICON        := $(TOPDIR)/assets/icon.png
 
 ARCH := -march=armv6k -mtune=mpcore -mfloat-abi=hard -mtp=soft
 
-CFLAGS := -g -Wall -O2 -std=gnu11 -mword-relocations -ffunction-sections $(ARCH)
-CFLAGS += $(INCLUDE) -D__3DS__ $(EXTRA_CFLAGS)
+CFLAGS := -g -Wall -O3 -std=gnu11 -mword-relocations -ffunction-sections $(ARCH)
+CFLAGS += $(INCLUDE) -D__3DS__ $(NATIVE_FLAGS) $(EXTRA_CFLAGS)
 
 CXXFLAGS := $(filter-out -std=gnu11,$(CFLAGS)) -fno-rtti -fno-exceptions -std=gnu++11
 ASFLAGS  := -g $(ARCH)
-LDFLAGS   = -specs=3dsx.specs -g $(ARCH) -Wl,-Map,$(notdir $*.map)
+LDFLAGS   = -specs=3dsx.specs -g $(ARCH) -Wl,--gc-sections -Wl,-Map,$(notdir $*.map)
 
 LIBS    := -lcitro2d -lcitro3d -lctru -lm
 LIBDIRS := $(CTRULIB)
@@ -91,6 +99,7 @@ endif
 # so the host-side .cia packaging can consume it).
 export _3DSXFLAGS += --smdh=$(CURDIR)/$(TARGET).smdh
 export APP_TITLE APP_DESCRIPTION APP_AUTHOR APP_ICON
+export NO_NATIVE EXTRA_CFLAGS
 export VARIANT_STAMP := $(CURDIR)/$(BUILD)/core_variant.stamp
 
 .PHONY: $(BUILD) clean all
@@ -113,6 +122,7 @@ DEPENDS := $(OFILES:.o=.d)
 
 $(OUTPUT).3dsx	:	$(OUTPUT).elf $(OUTPUT).smdh
 $(OUTPUT).elf	:	$(OFILES) $(VARIANT_STAMP)
+$(filter-out sa1_native.o,$(OFILES)) : $(VARIANT_STAMP)
 
 -include $(DEPENDS)
 

@@ -14,6 +14,7 @@ typedef struct {
     uint8_t  id;              /* CHAR_* */
     uint8_t  level;
     uint16_t hp, max_hp;
+    uint8_t  speed, attack, defense, mag_attack, mag_defense;
     uint16_t exp;
     uint8_t  weapon, armor, accessory;   /* item ids, 0xFF = none */
 } gs_member_t;
@@ -43,5 +44,6 @@ void game_state_read(snes_t *s, game_state_t *out);
  * Returns the length (0 if unknown). */
 int game_state_item_name(int id, const uint8_t **codes);
 const char *game_state_char_name(int id);
+const char *game_state_room_name(uint16_t room);
 
 #endif

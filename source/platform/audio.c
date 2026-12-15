@@ -75,7 +75,7 @@ void audio_fini(void) {
     s_stats.enabled = false;
 }
 
-void audio_pump(snes_t *s) {
+void audio_pump(snes_t *s, int speed) {
     /* Always drain the core, even when silent, so its buffer never fills. */
     int total = 0;
     while (total < AUDIO_SCRATCH) {
@@ -88,7 +88,22 @@ void audio_pump(snes_t *s) {
         int n;
         while ((n = snes_read_audio(s, trash, 256)) > 0) s_stats.dropped += (uint32_t)n;
     }
-    if (!s_stats.enabled || total == 0) return;
+    if (!s_stats.enabled || total == 0 || speed <= 0) return;
+    if (speed > 1) {
+        /* Fast-forward: decimate, keeping the phase across calls. */
+        static int phase;
+        int out = 0;
+        for (int i = 0; i < total; i++) {
+            if (phase == 0) {
+                s_scratch[out * 2 + 0] = s_scratch[i * 2 + 0];
+                s_scratch[out * 2 + 1] = s_scratch[i * 2 + 1];
+                out++;
+            }
+            if (++phase >= speed) phase = 0;
+        }
+        total = out;
+        if (total == 0) return;
+    }
 
     bool all_idle = true;
     for (int i = 0; i < AUDIO_NBUF; i++) {

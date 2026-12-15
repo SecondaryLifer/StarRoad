@@ -24,7 +24,14 @@
 #                         300 ~ a New 3DS at 804 MHz with perfect IPC)
 #       --cia             install + boot the .cia instead of the .3dsx
 #       --scale N         seed config.ini scale: 0 = 4:3, 1 = stretch, 2 = 1:1
+#       --widescreen      seed config.ini widescreen=1
+#       --config K=V      add a config.ini line (repeatable)
+#       --sdfile SRC:DST  copy SRC to DST on the emulated SD card (repeatable),
+#                         e.g. --sdfile user/smrpg.sfc:3ds/SuperMarioRPG/game.sfc
 #       --no-dsp          don't provide dspfirm.cdc (tests the silent path)
+#       --o3ds            emulate an Old 3DS (is_new_3ds=false; pair with -c 100)
+#       --gdb PORT        enable Azahar's GDB stub on PORT (emulation waits for
+#                         a debugger to connect; see tools/azahar/sample.py)
 #       --keep            keep the private config/data dirs (default: keep
 #                         only log + screenshots)
 #   -h, --help
@@ -54,11 +61,16 @@ OUT=""
 KEYS=""
 MODE=3dsx
 DSP=1
+N3DS=true
+GDB=""
 KEEP=0
 SCALE=""
+WIDE=0
+EXTRA_CFG=""
+SDFILES=()
 FILE=""
 
-usage() { sed -n '2,32p' "$0" | sed 's/^# \{0,1\}//'; }
+usage() { sed -n '2,39p' "$0" | sed 's/^# \{0,1\}//'; }
 
 while [ $# -gt 0 ]; do
     case "$1" in
@@ -69,7 +81,12 @@ while [ $# -gt 0 ]; do
         -k|--keys)     KEYS="$2"; shift 2 ;;
         --cia)         MODE=cia; shift ;;
         --scale)       SCALE="$2"; shift 2 ;;
+        --widescreen)  WIDE=1; shift ;;
+        --config)      EXTRA_CFG="${EXTRA_CFG}$2"$'\n'; shift 2 ;;
+        --sdfile)      SDFILES+=("$2"); shift 2 ;;
         --no-dsp)      DSP=0; shift ;;
+        --o3ds)        N3DS=false; shift ;;
+        --gdb)         GDB="$2"; shift 2 ;;
         --keep)        KEEP=1; shift ;;
         -h|--help)     usage; exit 0 ;;
         -*)            echo "unknown option $1" >&2; usage >&2; exit 2 ;;
@@ -152,6 +169,12 @@ printf 'profiles\\1\\c_stick\\default=false\n'
 cat <<EOF
 profiles\\size=1
 
+[Debugging]
+use_gdbstub=$([ -n "$GDB" ] && echo true || echo false)
+use_gdbstub\\default=false
+gdbstub_port=${GDB:-24689}
+gdbstub_port\\default=false
+
 [Layout]
 layout_option=0
 layout_option\\default=false
@@ -177,7 +200,7 @@ resolution_factor=1
 resolution_factor\\default=false
 
 [System]
-is_new_3ds=true
+is_new_3ds=$N3DS
 is_new_3ds\\default=false
 
 [UI]
@@ -212,10 +235,16 @@ DSPFIRM=""
 for c in "$HOME/.config/azahar-emu/sysdata/dspfirm.cdc" "$HOME/.local/share/azahar-emu/sysdata/dspfirm.cdc"; do
     [ -f "$c" ] && { DSPFIRM="$c"; break; }
 done
-if [ -n "$SCALE" ]; then
+if [ -n "$SCALE" ] || [ "$WIDE" = 1 ] || [ -n "$EXTRA_CFG" ]; then
     mkdir -p "$SDMC/3ds/SuperMarioRPG"
-    printf "scale=%d\n" "$SCALE" > "$SDMC/3ds/SuperMarioRPG/config.ini"
+    { [ -n "$SCALE" ] && printf "scale=%d\n" "$SCALE"; printf "widescreen=%d\n" "$WIDE"; printf "%s" "$EXTRA_CFG"; } \
+        > "$SDMC/3ds/SuperMarioRPG/config.ini"
 fi
+for spec in "${SDFILES[@]}"; do
+    src="${spec%%:*}"; dst="${spec#*:}"
+    mkdir -p "$SDMC/$(dirname "$dst")"
+    cp "$src" "$SDMC/$dst"
+done
 if [ "$DSP" = 1 ] && [ -n "$DSPFIRM" ]; then
     mkdir -p "$SDMC/3ds"
     cp "$DSPFIRM" "$SDMC/3ds/dspfirm.cdc"

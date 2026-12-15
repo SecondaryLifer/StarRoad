@@ -2,6 +2,7 @@
  * frame timing, APU sync. The SA-1 lives in sa1.c.
  */
 #include "snes_internal.h"
+#include "native.h"
 
 #include <stdlib.h>
 #include <string.h>
@@ -10,7 +11,15 @@
  * timing-sensitive S-CPU/SA-1 handoffs: at 96 the Bowser's Keep flyover
  * streams a stale tilemap row (stray BG3/BG1 tiles); 48 and below match
  * bsnes. */
-#define SYNC_SLICE 32
+/* S-CPU run-ahead. The SA-1 is brought up to the S-CPU's clock before
+ * every S-CPU access to memory or registers the two share (CPU_SHARED
+ * pages: I-RAM, BW-RAM; SA-1 registers; DMA), so their shared accesses
+ * happen in true time order whatever the slice length. What the slice
+ * still bounds is how late the S-CPU notices things the SA-1 does on its
+ * own: an IRQ it raises, or a sleeping SA-1 woken by a shared write. */
+#ifndef SYNC_SLICE
+#define SYNC_SLICE 1364
+#endif
 
 /* ------------------------------------------------------------ APU sync -- */
 
@@ -35,22 +44,45 @@ static void apu_sync(snes_t *s) {
     }
 }
 
+/* ------------------------------------------------------- SA-1 sync -- */
+
+static inline int cpu_asleep(const cpu65816_t *c);
+
+/* Bring the SA-1 up to `now` (an S-CPU access time). Same rules as after
+ * an S-CPU slice: a sleeping or held SA-1 just has its clock moved. */
+static void sa1_catch_up(snes_t *s, int64_t now) {
+    if (cpu_asleep(&s->sa1)) { s->sa1.clock = now; return; }
+    if (s->sa1.clock >= now) return;
+    if (s->r.sa1_resb || s->r.sa1_rdyb) { s->sa1.clock = now; return; }
+    cpu_run_slice(&s->sa1, now);
+}
+
+static void cpu_sync_hook(void *ctx, int64_t now) {
+    sa1_catch_up((snes_t *)ctx, now);
+}
+
 /* -------------------------------------------------- deferred rendering -- */
 
-enum { PLOG_WRITE = 0, PLOG_READ, PLOG_LINE, PLOG_FRAME, PLOG_VBLANK };
-#define PLOG(op, a, b) (((uint32_t)(op) << 24) | ((uint32_t)(a) << 8) | (uint32_t)(b))
-
-static void plog_push(snes_t *s, uint32_t e) {
+static int plog_reserve(snes_t *s, uint32_t extra) {
     int c = s->plog_cur;
-    if (s->plog_len[c] == s->plog_cap[c]) {
-        uint32_t ncap = s->plog_cap[c] ? s->plog_cap[c] * 2 : 65536;
-        uint32_t *n = (uint32_t *)realloc(s->plog[c], ncap * sizeof *n);
-        if (!n) return;   /* out of memory: drop (picture may glitch) */
-        s->plog[c] = n;
-        s->plog_cap[c] = ncap;
-    }
+    uint32_t need = s->plog_len[c] + extra;
+    if (__builtin_expect(need <= s->plog_cap[c], 1)) return 1;
+    uint32_t ncap = s->plog_cap[c] ? s->plog_cap[c] * 2 : 65536;
+    while (ncap < need) ncap *= 2;
+    uint32_t *n = (uint32_t *)realloc(s->plog[c], ncap * sizeof *n);
+    if (!n) return 0;   /* out of memory: drop (picture may glitch) */
+    s->plog[c] = n;
+    s->plog_cap[c] = ncap;
+    return 1;
+}
+
+static inline void plog_push(snes_t *s, uint32_t e) {
+    if (__builtin_expect(!plog_reserve(s, 1), 0)) return;
+    int c = s->plog_cur;
     s->plog[c][s->plog_len[c]++] = e;
 }
+
+void snes_plog_push(snes_t *s, uint32_t e) { plog_push(s, e); }
 
 static inline void ppu_do_write(snes_t *s, uint8_t reg, uint8_t v) {
     ppu_write(&s->ppu, reg, v);
@@ -72,6 +104,7 @@ int snes_set_deferred_render(snes_t *s, int on) {
     }
     s->deferred = on;
     s->plog_len[0] = s->plog_len[1] = 0;
+    s->plog_frame_at[0] = s->plog_frame_at[1] = 0;
     return 0;
 }
 
@@ -79,9 +112,13 @@ void snes_take_render_job(snes_t *s, snes_render_job_t *job) {
     int c = s->plog_cur;
     job->log = s->plog[c];
     job->len = s->plog_len[c];
+    job->render_from = s->plog_frame_at[c];
     job->ppu = s->rppu;
+    job->line_lo = 1;
+    job->line_hi = 239;
     s->plog_cur = c ^ 1;
     s->plog_len[c ^ 1] = 0;
+    s->plog_frame_at[c ^ 1] = 0;
 }
 
 void snes_render_job_run(const snes_render_job_t *job) {
@@ -93,12 +130,86 @@ void snes_render_job_run(const snes_render_job_t *job) {
         switch (e >> 24) {
         case PLOG_WRITE:  ppu_write(p, a, b); break;
         case PLOG_READ:   (void)ppu_read(p, a, 0); break;
-        case PLOG_LINE:   ppu_render_line(p, b | ((e >> 8 & 1) << 8)); break;
+        case PLOG_LINE: {
+            /* Skipped frames: no picture, and nothing the CPU can see
+             * depends on it (the live PPU answers all CPU reads). Lines
+             * outside this job's range are another thread's. */
+            int y = b | ((e >> 8 & 1) << 8);
+            if (i >= job->render_from && y >= job->line_lo && y <= job->line_hi) ppu_render_line(p, y);
+            else ppu_skip_line(p, y);
+            break;
+        }
         case PLOG_FRAME:  ppu_frame_start(p); break;
         case PLOG_VBLANK: ppu_vblank_start(p); break;
+        case PLOG_WSHDR:  ppu_ws_begin(p, b & 0x3F, (int16_t)(uint16_t)(e >> 8), b >> 6); break;
+        case PLOG_WSCOL:  ppu_ws_column(p, b, (int)(uint16_t)(e >> 8)); break;
+        case PLOG_WSDATA: ppu_ws_data(p, (uint16_t)(e >> 8), b & 1); break;
         default: break;
         }
     }
+}
+
+int snes_set_widescreen(snes_t *s, int pad) {
+    if (!s->rppu) return -1;
+    if (pad < 0) pad = 0;
+    if (pad > PPU_WS_MAX) pad = PPU_WS_MAX;
+    if (pad && !s->ws_pad) ws_reset(s);
+    s->ws_pad = pad;
+    s->rppu->ws_pad = pad;
+    s->rppu->win_dirty = 1;          /* rebuild the wide window masks */
+    if (s->rppu2) { s->rppu2->ws_pad = pad; s->rppu2->win_dirty = 1; }
+    return 0;
+}
+
+const uint16_t *snes_render_framebuffer_n(const snes_t *s, int n) {
+    const ppu_t *p = n ? s->rppu2 : s->rppu;
+    return p ? p->fb : s->ppu.fb;
+}
+
+const uint16_t *snes_render_wide_n(const snes_t *s, int n, int *pad, int *stride) {
+    const ppu_t *p = n ? s->rppu2 : s->rppu;
+    if (!p || p->ws_pad <= 0 || !p->ws_frame) return NULL;
+    if (pad) *pad = p->ws_pad;
+    if (stride) *stride = PPU_WS_STRIDE;
+    return p->wfb + PPU_WS_MAX - p->ws_pad;
+}
+
+const uint16_t *snes_render_wide(const snes_t *s, int *pad, int *stride) {
+    if (!s->rppu || s->rppu->ws_pad <= 0 || !s->rppu->ws_frame) return NULL;
+    if (pad) *pad = s->rppu->ws_pad;
+    if (stride) *stride = PPU_WS_STRIDE;
+    return s->rppu->wfb + PPU_WS_MAX - s->rppu->ws_pad;
+}
+
+int snes_set_render_split(snes_t *s, int on) {
+    if (!on) { free(s->rppu2); s->rppu2 = NULL; return 0; }
+    if (!s->rppu) return -1;
+    if (!s->rppu2) {
+        s->rppu2 = (ppu_t *)malloc(sizeof *s->rppu2);
+        if (!s->rppu2) return -1;
+        memcpy(s->rppu2, s->rppu, sizeof *s->rppu2);   /* same state, same settings */
+    }
+    return 0;
+}
+
+void snes_render_job_split(snes_t *s, snes_render_job_t *job, snes_render_job_t *second, int split) {
+    *second = *job;
+    second->ppu = s->rppu2;
+    job->line_hi = split;
+    second->line_lo = split + 1;
+}
+
+void snes_render_resync(snes_t *s) {
+    ppu_t *r[2] = { s->rppu, s->rppu2 };
+    for (int i = 0; i < 2; i++) {
+        if (!r[i]) continue;
+        memcpy(r[i], &s->ppu, sizeof *r[i]);
+        r[i]->ws_pad = s->ws_pad;
+        r[i]->win_dirty = 1;
+        memset(r[i]->ws_ext, 0, sizeof r[i]->ws_ext);
+    }
+    s->plog_len[0] = s->plog_len[1] = 0;
+    s->plog_frame_at[0] = s->plog_frame_at[1] = 0;
 }
 
 const uint16_t *snes_render_framebuffer(const snes_t *s) {
@@ -135,6 +246,7 @@ static const uint8_t k_bpat[8][4] = {
     {0, 0, 0, 0}, {0, 1, 0, 1}, {0, 0, 0, 0}, {0, 0, 1, 1},
     {0, 1, 2, 3}, {0, 1, 0, 1}, {0, 0, 0, 0}, {0, 0, 1, 1},
 };
+static const uint8_t k_bpat_max[8] = {0, 1, 0, 1, 3, 1, 0, 1};
 static const uint8_t k_hdma_len[8] = {1, 2, 2, 4, 4, 4, 2, 4};
 
 static uint8_t bbus_read(snes_t *s, uint8_t reg);
@@ -148,6 +260,19 @@ static void dma_transfer_byte(snes_t *s, dma_chan_t *ch, uint32_t a_addr, uint8_
     }
 }
 
+#ifdef SMRPG_DEBUG_HOOKS
+#define DMA_PPU_HOOK(s_, reg_, val_) do { \
+    if (__builtin_expect((s_)->ppu_write_hook != NULL, 0)) \
+        (s_)->ppu_write_hook((s_), (s_)->vcounter, snes_hcounter_dot(s_), (reg_), (val_)); \
+} while (0)
+#define DMA_PPU_TICK_BYTE(s_) ((s_)->cpu.clock += 8)
+#define DMA_PPU_TICK_CHUNK(s_, cnt_) ((void)0)
+#else
+#define DMA_PPU_HOOK(s_, reg_, val_) ((void)0)
+#define DMA_PPU_TICK_BYTE(s_) ((void)0)
+#define DMA_PPU_TICK_CHUNK(s_, cnt_) ((s_)->cpu.clock += 8 * (int64_t)(cnt_))
+#endif
+
 static void gp_dma(snes_t *s, uint8_t mask) {
     s->cpu.clock += 12;
     for (int n = 0; n < 8; n++) {
@@ -156,9 +281,165 @@ static void gp_dma(snes_t *s, uint8_t mask) {
         s->cpu.clock += 8;
         uint8_t mode = ch->dmap & 7;
         int step = (ch->dmap & 0x08) ? 0 : ((ch->dmap & 0x10) ? -1 : 1);
+        int fast_ppu = !(ch->dmap & 0x80) && step >= 0 &&
+                       ((uint32_t)ch->bbad + k_bpat_max[mode] < 0x40u);
+        if (fast_ppu && s->deferred) {
+            uint32_t total = ch->das ? (uint32_t)ch->das : 0x10000u;
+            if (!plog_reserve(s, total)) fast_ppu = 0;
+        }
         int i = 0;
         do {
-            uint32_t a = ((uint32_t)ch->a1b << 16) | ch->a1t;
+            uint16_t a1t = ch->a1t;
+            uint32_t a = ((uint32_t)ch->a1b << 16) | a1t;
+            const uint8_t *src_page = fast_ppu ? s->cpu.rpage[a >> 12] : NULL;
+            if (src_page) {
+                uint32_t rem = ch->das ? (uint32_t)ch->das : 0x10000u;
+                uint32_t chunk = rem;
+                if (step == 1) {
+                    uint32_t page_rem = 0x1000u - (a1t & 0xFFFu);
+                    if (chunk > page_rem) chunk = page_rem;
+                }
+                const uint8_t *src = src_page + (a1t & 0xFFFu);
+                ppu_t *ppu = &s->ppu;
+                int c = s->plog_cur;
+                uint32_t *plog = s->deferred ? s->plog[c] : NULL;
+                uint32_t plen = s->deferred ? s->plog_len[c] : 0;
+
+                if (mode == 0 || mode == 2 || mode == 6) {
+                    uint8_t reg0 = ch->bbad;
+                    uint32_t tag0 = PLOG(PLOG_WRITE, reg0, 0);
+                    if (step == 0) {
+                        uint8_t fv = *src;
+                        uint32_t fe = tag0 | fv;
+                        if (plog) {
+                            for (uint32_t k = 0; k < chunk; k++) {
+                                DMA_PPU_HOOK(s, reg0, fv);
+                                ppu_write(ppu, reg0, fv);
+                                plog[plen++] = fe;
+                                DMA_PPU_TICK_BYTE(s);
+                            }
+                        } else {
+                            for (uint32_t k = 0; k < chunk; k++) {
+                                DMA_PPU_HOOK(s, reg0, fv);
+                                ppu_write(ppu, reg0, fv);
+                                DMA_PPU_TICK_BYTE(s);
+                            }
+                        }
+                    } else if (plog) {
+                        for (uint32_t k = 0; k < chunk; k++) {
+                            uint8_t v = src[k];
+                            DMA_PPU_HOOK(s, reg0, v);
+                            ppu_write(ppu, reg0, v);
+                            plog[plen++] = tag0 | v;
+                            DMA_PPU_TICK_BYTE(s);
+                        }
+                    } else {
+                        for (uint32_t k = 0; k < chunk; k++) {
+                            uint8_t v = src[k];
+                            DMA_PPU_HOOK(s, reg0, v);
+                            ppu_write(ppu, reg0, v);
+                            DMA_PPU_TICK_BYTE(s);
+                        }
+                    }
+                } else if (mode == 1 || mode == 5) {
+                    uint8_t reg0 = ch->bbad, reg1 = (uint8_t)(ch->bbad + 1);
+                    uint32_t tag0 = PLOG(PLOG_WRITE, reg0, 0);
+                    uint32_t tag1 = PLOG(PLOG_WRITE, reg1, 0);
+                    uint32_t k = 0;
+                    if (step == 0) {
+                        uint8_t fv = *src;
+                        uint32_t fe0 = tag0 | fv, fe1 = tag1 | fv;
+                        if ((i & 1) && k < chunk) {
+                            DMA_PPU_HOOK(s, reg1, fv);
+                            ppu_write(ppu, reg1, fv);
+                            if (plog) plog[plen++] = fe1;
+                            DMA_PPU_TICK_BYTE(s);
+                            k++;
+                        }
+                        if (plog) {
+                            for (; k + 1 < chunk; k += 2) {
+                                DMA_PPU_HOOK(s, reg0, fv);
+                                ppu_write(ppu, reg0, fv);
+                                plog[plen++] = fe0;
+                                DMA_PPU_TICK_BYTE(s);
+                                DMA_PPU_HOOK(s, reg1, fv);
+                                ppu_write(ppu, reg1, fv);
+                                plog[plen++] = fe1;
+                                DMA_PPU_TICK_BYTE(s);
+                            }
+                        } else {
+                            for (; k + 1 < chunk; k += 2) {
+                                DMA_PPU_HOOK(s, reg0, fv);
+                                ppu_write(ppu, reg0, fv);
+                                DMA_PPU_TICK_BYTE(s);
+                                DMA_PPU_HOOK(s, reg1, fv);
+                                ppu_write(ppu, reg1, fv);
+                                DMA_PPU_TICK_BYTE(s);
+                            }
+                        }
+                        if (k < chunk) {
+                            DMA_PPU_HOOK(s, reg0, fv);
+                            ppu_write(ppu, reg0, fv);
+                            if (plog) plog[plen++] = fe0;
+                            DMA_PPU_TICK_BYTE(s);
+                        }
+                    } else {
+                        if ((i & 1) && k < chunk) {
+                            uint8_t v = src[k++];
+                            DMA_PPU_HOOK(s, reg1, v);
+                            ppu_write(ppu, reg1, v);
+                            if (plog) plog[plen++] = tag1 | v;
+                            DMA_PPU_TICK_BYTE(s);
+                        }
+                        if (plog) {
+                            for (; k + 1 < chunk; k += 2) {
+                                uint8_t v0 = src[k], v1 = src[k + 1];
+                                DMA_PPU_HOOK(s, reg0, v0);
+                                ppu_write(ppu, reg0, v0);
+                                plog[plen++] = tag0 | v0;
+                                DMA_PPU_TICK_BYTE(s);
+                                DMA_PPU_HOOK(s, reg1, v1);
+                                ppu_write(ppu, reg1, v1);
+                                plog[plen++] = tag1 | v1;
+                                DMA_PPU_TICK_BYTE(s);
+                            }
+                        } else {
+                            for (; k + 1 < chunk; k += 2) {
+                                uint8_t v0 = src[k], v1 = src[k + 1];
+                                DMA_PPU_HOOK(s, reg0, v0);
+                                ppu_write(ppu, reg0, v0);
+                                DMA_PPU_TICK_BYTE(s);
+                                DMA_PPU_HOOK(s, reg1, v1);
+                                ppu_write(ppu, reg1, v1);
+                                DMA_PPU_TICK_BYTE(s);
+                            }
+                        }
+                        if (k < chunk) {
+                            uint8_t v = src[k];
+                            DMA_PPU_HOOK(s, reg0, v);
+                            ppu_write(ppu, reg0, v);
+                            if (plog) plog[plen++] = tag0 | v;
+                            DMA_PPU_TICK_BYTE(s);
+                        }
+                    }
+                } else {
+                    for (uint32_t k = 0; k < chunk; k++) {
+                        uint8_t reg = (uint8_t)(ch->bbad + k_bpat[mode][(i + (int)k) & 3]);
+                        uint8_t v = step ? src[k] : *src;
+                        DMA_PPU_HOOK(s, reg, v);
+                        ppu_write(ppu, reg, v);
+                        if (plog) plog[plen++] = PLOG(PLOG_WRITE, reg, v);
+                        DMA_PPU_TICK_BYTE(s);
+                    }
+                }
+
+                if (plog) s->plog_len[c] = plen;
+                if (step) ch->a1t = (uint16_t)(a1t + chunk);
+                ch->das = (uint16_t)((uint32_t)ch->das - chunk);
+                DMA_PPU_TICK_CHUNK(s, chunk);
+                i += (int)chunk;
+                continue;
+            }
             dma_transfer_byte(s, ch, a, (uint8_t)(ch->bbad + k_bpat[mode][i & 3]));
             ch->a1t = (uint16_t)(ch->a1t + step);
             ch->das--;
@@ -167,6 +448,10 @@ static void gp_dma(snes_t *s, uint8_t mask) {
         } while (ch->das != 0);
     }
 }
+
+#undef DMA_PPU_HOOK
+#undef DMA_PPU_TICK_BYTE
+#undef DMA_PPU_TICK_CHUNK
 
 static void hdma_init(snes_t *s) {
     for (int n = 0; n < 8; n++) {
@@ -384,7 +669,7 @@ static void cpuio_write(snes_t *s, uint16_t a, uint8_t v) {
     case 0x4208: s->htime = (uint16_t)((s->htime & 0x0FF) | ((v & 1) << 8)); hv_irq_schedule(s); return;
     case 0x4209: s->vtime = (uint16_t)((s->vtime & 0x100) | v); hv_irq_schedule(s); return;
     case 0x420A: s->vtime = (uint16_t)((s->vtime & 0x0FF) | ((v & 1) << 8)); hv_irq_schedule(s); return;
-    case 0x420B: if (v) gp_dma(s, v); return;
+    case 0x420B: if (v) { sa1_catch_up(s, s->cpu.clock); gp_dma(s, v); } return;
     case 0x420C: s->hdmaen = v; return;
     case 0x420D:
         if ((s->memsel ^ v) & 1) {
@@ -435,12 +720,13 @@ static uint8_t cpu_read_io(void *ctx, uint32_t addr) {
     uint16_t off = (uint16_t)addr;
     if (!(bank & 0x40)) {   /* $00-$3F, $80-$BF */
         if (off >= 0x2100 && off < 0x2200) return bbus_read(s, (uint8_t)off);
-        if (off >= 0x2200 && off < 0x2400) return sa1_cpu_read(s, addr);
+        if (off >= 0x2200 && off < 0x2400) { sa1_catch_up(s, s->cpu.clock); return sa1_cpu_read(s, addr); }
         if (off >= 0x4000 && off < 0x4400) {
             if (off < 0x4200) s->cpu.clock += 6;
             return cpuio_read(s, off);
         }
     }
+    if (is_cpu_bwram(addr)) sa1_catch_up(s, s->cpu.clock);
     if (s->r.cc1_active && is_cpu_bwram(addr)) return sa1_cc1_read(s, addr);
     if (is_cpu_bwram(addr)) {
         return s->bwram[cpu_bwram_offset(s, addr) & (s->bwram_size - 1)];
@@ -454,7 +740,7 @@ static void cpu_write_io(void *ctx, uint32_t addr, uint8_t v) {
     uint16_t off = (uint16_t)addr;
     if (!(bank & 0x40)) {
         if (off >= 0x2100 && off < 0x2200) { bbus_write(s, (uint8_t)off, v); return; }
-        if (off >= 0x2200 && off < 0x2400) { sa1_cpu_write(s, addr, v); return; }
+        if (off >= 0x2200 && off < 0x2400) { sa1_catch_up(s, s->cpu.clock); sa1_cpu_write(s, addr, v); return; }
         if (off >= 0x4000 && off < 0x4400) {
             if (off < 0x4200) s->cpu.clock += 6;
             cpuio_write(s, off, v);
@@ -462,6 +748,7 @@ static void cpu_write_io(void *ctx, uint32_t addr, uint8_t v) {
         }
     }
     if (is_cpu_bwram(addr)) {
+        sa1_catch_up(s, s->cpu.clock);
         s->bwram[cpu_bwram_offset(s, addr) & (s->bwram_size - 1)] = v;
         return;
     }
@@ -554,10 +841,11 @@ void snes_map_cpu(snes_t *s) {
                     cost = 6;
                 } else if (pg == 3) {
                     r = w = s->iram;
-                    cost = 6;
+                    cost = 6 | CPU_SHARED;
                 } else if (pg == 4 || pg == 5) {
                     cost = 6;
                 } else if (pg == 6 || pg == 7) {
+                    cost |= CPU_SHARED;
                     if (!s->r.cc1_active) {
                         uint32_t o = (((uint32_t)(s->r.bmaps & 0x1F) << 13) | ((pg & 1) << 12)) & (s->bwram_size - 1);
                         r = w = s->bwram + o;
@@ -569,6 +857,7 @@ void snes_map_cpu(snes_t *s) {
                     if ((bank & 0x80) && fast) cost = 6;
                 }
             } else if (bank >= 0x40 && bank <= 0x4F) {
+                cost |= CPU_SHARED;
                 if (!s->r.cc1_active) {
                     uint32_t o = (addr & 0x3FFFF) & (s->bwram_size - 1);
                     r = w = s->bwram + o;
@@ -631,8 +920,13 @@ static void run_sa1_while_cpu_sleeps(snes_t *s, int64_t end) {
         if (s->sa1.clock < end) s->sa1.clock = end;
     } else if (s->sa1.clock < end) {
         s->sa1.wake_watch = &s->cpu;
+        /* A virtually spinning S-CPU is checked once per loop period: it
+         * resumes at the start of the iteration the change fell into, so
+         * finer checks wouldn't change where it resumes. */
+        s->sa1.wake_poll = s->cpu.spin_period ? s->cpu.spin_period : 0;
         cpu_run(&s->sa1, end);
         s->sa1.wake_watch = NULL;
+        s->sa1.wake_poll = 0;
     }
     if (s->sa1.clock > s->cpu.clock) s->cpu.clock = s->sa1.clock < end ? s->sa1.clock : end;
 }
@@ -646,7 +940,16 @@ static void run_until(snes_t *s, int64_t t) {
                 if (s->sa1.clock < s->cpu.clock) sa1_run(s, s->cpu.clock);
                 run_sa1_while_cpu_sleeps(s, end);
             }
-            if (s->cpu.clock < end) s->cpu.clock = end;
+            if (s->cpu.spin_period && !cpu_asleep(&s->cpu)) {
+                /* Woken from virtual spinning: resume at the start of the
+                 * loop iteration the spinning CPU would be in now, so its
+                 * next poll happens when it would have. */
+                int64_t now = s->sa1.clock < end ? s->sa1.clock : end;
+                int64_t k = (now - s->cpu.spin_t0) / s->cpu.spin_period;
+                if (k < 0) k = 0;
+                s->cpu.clock = s->cpu.spin_t0 + k * s->cpu.spin_period;
+                s->cpu.spin_period = 0;
+            } else if (s->cpu.clock < end) s->cpu.clock = end;
             if (s->hv_irq_time >= 0 && s->cpu.clock >= s->hv_irq_time) hv_irq_fire(s);
             continue;
         }
@@ -659,10 +962,14 @@ static void run_until(snes_t *s, int64_t t) {
                 continue;
             }
         }
-        cpu_run(&s->cpu, end);
+        cpu_run_slice(&s->cpu, end);
         if (s->hv_irq_time >= 0 && s->cpu.clock >= s->hv_irq_time) hv_irq_fire(s);
+        /* Same as sa1_run(s, s->cpu.clock), without the call chain. */
         if (cpu_asleep(&s->sa1)) s->sa1.clock = s->cpu.clock;   /* nothing to do */
-        else sa1_run(s, s->cpu.clock);
+        else if (s->sa1.clock < s->cpu.clock) {
+            if (s->r.sa1_resb || s->r.sa1_rdyb) s->sa1.clock = s->cpu.clock;
+            else cpu_run_slice(&s->sa1, s->cpu.clock);
+        }
     }
 }
 
@@ -705,7 +1012,11 @@ static void run_frame_inner(snes_t *s) {
             s->in_vblank = 0;
             s->rdnmi_flag = 0;
             ppu_frame_start(&s->ppu);
-            if (s->deferred) plog_push(s, PLOG(PLOG_FRAME, 0, 0));
+            if (s->deferred) {
+                s->plog_frame_at[s->plog_cur] = s->plog_len[s->plog_cur];
+                plog_push(s, PLOG(PLOG_FRAME, 0, 0));
+                if (s->ws_pad && s->rppu) ws_capture(s);
+            }
             hdma_init(s);
         }
         if (line >= 1 && line <= vis && s->deferred) {
@@ -759,6 +1070,7 @@ snes_t *snes_create(void) {
     s->cpu.excl_lo = s->wram;
     s->cpu.excl_hi = s->wram + sizeof s->wram;
     cpu_init(&s->cpu);
+    s->cpu.sync_hook = cpu_sync_hook;
     sa1_init(s);
     s->bwram_size = 0x2000;
     return s;
@@ -767,6 +1079,7 @@ snes_t *snes_create(void) {
 void snes_destroy(snes_t *s) {
     if (!s) return;
     free(s->rppu);
+    free(s->rppu2);
     free(s->plog[0]);
     free(s->plog[1]);
     free(s->rom);
@@ -796,7 +1109,20 @@ int snes_load_rom(snes_t *s, const uint8_t *rom, size_t size) {
     if (bw > BWRAM_ALLOC) bw = BWRAM_ALLOC;
     if (bw < 0x800) bw = 0x800;
     s->bwram_size = bw;
+    /* Translated SA-1 code, if a module made from this ROM is linked. */
+    s->sa1.native_on = cpu_native_init(s->rom, s->rom_size) > 0;
     return 0;
+}
+
+__attribute__((weak)) void cpu_native_set_tier(int tier);
+
+void snes_set_native(snes_t *s, int on) {
+    if (on > 0 && cpu_native_set_tier) cpu_native_set_tier(on);
+    s->sa1.native_on = (uint8_t)(on > 0 && cpu_native_bitmaps != NULL);
+}
+
+int snes_native_available(void) {
+    return cpu_native_bitmaps != NULL;
 }
 
 void snes_reset(snes_t *s) {
@@ -848,3 +1174,15 @@ const uint16_t *snes_cgram(const snes_t *s) { return s->ppu.cgram; }
 const uint8_t *snes_oam(const snes_t *s) { return s->ppu.oam; }
 uint8_t snes_obsel(const snes_t *s) { return s->ppu.obsel; }
 uint64_t snes_frame_count(const snes_t *s) { return s->frames; }
+
+static uint32_t fnv_bytes(const uint8_t *p, size_t n) {
+    uint32_t h = 2166136261u;
+    for (size_t i = 0; i < n; i++) { h ^= p[i]; h *= 16777619u; }
+    return h;
+}
+
+void snes_state_checksums(const snes_t *s, uint32_t *wram, uint32_t *vram, uint32_t *bwram) {
+    *wram = fnv_bytes(s->wram, sizeof s->wram);
+    *vram = fnv_bytes((const uint8_t *)s->ppu.vram, sizeof s->ppu.vram);
+    *bwram = fnv_bytes(s->bwram, s->bwram_size);
+}

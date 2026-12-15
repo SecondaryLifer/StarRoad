@@ -10,10 +10,14 @@ CORE    := $(ROOT)/source/core
 OUT     := $(ROOT)/.cache
 CC      ?= gcc
 CFLAGS  ?= -std=c99 -O2 -g -Wall -Wextra
-CFLAGS  += -I$(CORE)
+CFLAGS  += -I$(CORE) -I$(ROOT)/source
+ifneq ($(wildcard $(ROOT)/source/game/generated/*.c),)
+  CFLAGS += -DSMRPG_NATIVE
+endif
 
 CORE_SRC := $(CORE)/snes.c $(CORE)/sa1.c $(CORE)/cpu65816.c $(CORE)/ppu.c \
-            $(CORE)/apu.c $(CORE)/spc700.c $(CORE)/dsp.c
+            $(CORE)/apu.c $(CORE)/spc700.c $(CORE)/dsp.c $(CORE)/state.c $(CORE)/ws.c \
+            $(CORE)/native.c $(wildcard $(ROOT)/source/game/generated/*.c)
 CORE_HDR := $(wildcard $(CORE)/*.h)
 
 .PHONY: all test clean
@@ -23,9 +27,9 @@ $(OUT)/smrpg_host: smrpg_host.c $(CORE_SRC) $(CORE_HDR)
 	@mkdir -p $(OUT)
 	$(CC) $(CFLAGS) -DSMRPG_DEBUG_HOOKS -o $@ smrpg_host.c $(CORE_SRC)
 
-$(OUT)/test_cpu: test_cpu.c $(CORE)/cpu65816.c $(CORE)/cpu65816.h
+$(OUT)/test_cpu: test_cpu.c $(CORE)/cpu65816.c $(CORE)/cpu65816.h $(CORE)/cpu65816_impl.h
 	@mkdir -p $(OUT)
-	$(CC) $(CFLAGS) -o $@ test_cpu.c $(CORE)/cpu65816.c
+	$(CC) $(CFLAGS) -o $@ test_cpu.c $(CORE)/cpu65816.c $(CORE)/native.c
 
 $(OUT)/test_ppu: test_ppu.c $(CORE)/ppu.c $(CORE)/ppu.h
 	@mkdir -p $(OUT)

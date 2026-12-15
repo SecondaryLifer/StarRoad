@@ -2,27 +2,60 @@
 #include "game_font.h"
 #include "portraits.h"
 #include "tex_util.h"
+#include "core/snes.h"
+#include "platform/savestate.h"
 #include "platform/settings.h"
 #include "platform/video.h"
 
 #include <3ds.h>
 #include <stdio.h>
 #include <string.h>
+#include <time.h>
 
 #define SCR_W 320
 #define SCR_H 240
 #define TAB_Y 212
 #define TAB_H (SCR_H - TAB_Y)
 
-enum { PAGE_PARTY, PAGE_ITEMS, PAGE_SETTINGS, PAGE_INFO, PAGE_COUNT };
-static const char *const k_tabs[PAGE_COUNT] = { "Party", "Items", "Options", "Info" };
-static int s_page = PAGE_PARTY;
+enum { PAGE_PARTY, PAGE_ITEMS, PAGE_STATES, PAGE_SETTINGS, PAGE_INFO, PAGE_COUNT };
+static const char *const k_tabs[PAGE_COUNT] = { "Party", "Items", "States", "Options", "Info" };
+static int  s_page = PAGE_PARTY;
 static bool s_show_gear;        /* Items page: false = items, true = equipment */
+static int  s_detail_slot = -1; /* Party page: -1 = party list, 0..2 = member detail */
+static bool s_gs_valid;
+static int  s_gs_count;
+static bool s_native_avail;
+static bool s_new3ds;
 
-/* Settings rows (PAGE_SETTINGS), top to bottom. */
-enum { SET_SCREEN, SET_FPS, SET_COUNT };
-#define SET_Y0   24
-#define SET_ROW  34
+/* Settings rows (PAGE_SETTINGS), top to bottom: 7 rows fit cleanly above TAB_Y=212. */
+enum {
+    SET_SCREEN,
+    SET_WIDE,
+    SET_FRAMESKIP,
+    SET_NATIVE,
+    SET_FF_SPEED,
+    SET_FF_MODE,
+    SET_FPS,
+    SET_COUNT
+};
+#define SET_Y0   14
+#define SET_ROW  26
+
+/* Save-state page: one row per slot with Save / Load buttons. A button
+ * arms on the first tap ("Sure?") and acts on a second tap within
+ * ARM_MS. */
+#define ST_Y0    22
+#define ST_ROW   56
+#define ST_BTN_W 58
+#define ST_BTN_H 26
+#define ARM_MS   2500
+static int  s_armed_slot = -1;
+static bool s_armed_load;
+static u64  s_armed_at;
+
+static char s_note[40];
+static u64  s_note_at;
+#define NOTE_MS 2500
 
 /* Colours sampled from the game's own menu (default window style): red
  * bevelled frames over a stone-grey backdrop, lavender text with a navy
@@ -37,6 +70,17 @@ enum { SET_SCREEN, SET_FPS, SET_COUNT };
 #define COL_LOW      C2D_Color32(0xF8, 0x78, 0x68, 0xFF)
 #define COL_WHITE    C2D_Color32(0xFF, 0xFF, 0xFF, 0xFF)
 #define COL_BG       C2D_Color32(0x40, 0x40, 0x46, 0xFF)
+
+/* Subtle SNES-style two-tone HP & FP gauge colours framed in COL_INK. */
+#define COL_BAR_BG      C2D_Color32(0x1C, 0x1E, 0x32, 0xFF)
+#define COL_HP_OK_HI    C2D_Color32(0x58, 0xE0, 0x70, 0xFF)
+#define COL_HP_OK_LO    C2D_Color32(0x30, 0xA8, 0x48, 0xFF)
+#define COL_HP_MID_HI   C2D_Color32(0xF8, 0xC8, 0x48, 0xFF)
+#define COL_HP_MID_LO   C2D_Color32(0xC8, 0x88, 0x20, 0xFF)
+#define COL_HP_LOW_HI   C2D_Color32(0xF8, 0x60, 0x58, 0xFF)
+#define COL_HP_LOW_LO   C2D_Color32(0xB8, 0x30, 0x30, 0xFF)
+#define COL_FP_HI       C2D_Color32(0xF8, 0xD8, 0x58, 0xFF)
+#define COL_FP_LO       C2D_Color32(0xC8, 0x90, 0x24, 0xFF)
 
 static C2D_TextBuf s_sysbuf;    /* system font fallback if the ROM font is missing */
 
@@ -85,6 +129,8 @@ static void make_backdrop(void) {
 
 void ui_init(void) {
     s_sysbuf = C2D_TextBufNew(256);
+    s_native_avail = snes_native_available() != 0;
+    APT_CheckNew3DS(&s_new3ds);
     make_backdrop();
 }
 
@@ -96,6 +142,37 @@ void ui_fini(void) {
 
 static void rect(float x, float y, float w, float h, u32 c) {
     C2D_DrawRectSolid(x, y, 0.5f, w, h, c);
+}
+
+static void draw_gauge(float x, float y, float w, float h, unsigned val, unsigned max,
+                       u32 col_hi, u32 col_lo) {
+    rect(x, y, w, h, COL_INK);
+    if (w <= 2.0f || h <= 2.0f) return;
+    float iw = w - 2.0f, ih = h - 2.0f;
+    rect(x + 1.0f, y + 1.0f, iw, ih, COL_BAR_BG);
+    if (!max || !val) return;
+    if (val > max) val = max;
+    float fw = (float)((int)((iw * (float)val) / (float)max + 0.5f));
+    if (fw < 1.0f) fw = 1.0f;
+    if (fw > iw) fw = iw;
+    float top_h = ih >= 2.0f ? (float)((int)(ih * 0.5f + 0.5f)) : ih;
+    rect(x + 1.0f, y + 1.0f, fw, top_h, col_hi);
+    if (ih > top_h)
+        rect(x + 1.0f, y + 1.0f + top_h, fw, ih - top_h, col_lo);
+}
+
+static void draw_hp_bar(float x, float y, float w, float h, unsigned hp, unsigned max_hp) {
+    u32 hi = COL_HP_OK_HI, lo = COL_HP_OK_LO;
+    if (max_hp && hp * 4u <= max_hp) {
+        hi = COL_HP_LOW_HI; lo = COL_HP_LOW_LO;
+    } else if (max_hp && hp * 2u <= max_hp) {
+        hi = COL_HP_MID_HI; lo = COL_HP_MID_LO;
+    }
+    draw_gauge(x, y, w, h, hp, max_hp, hi, lo);
+}
+
+static void draw_fp_bar(float x, float y, float w, float h, unsigned fp, unsigned max_fp) {
+    draw_gauge(x, y, w, h, fp, max_fp, COL_FP_HI, COL_FP_LO);
 }
 
 /* A menu window like the game's: a 4 px red bevel with rounded corners,
@@ -179,49 +256,113 @@ static void draw_no_game(void) {
     text_center("once a game is running.", SCR_W / 2.0f, 84, COL_DIM);
 }
 
-#define CARD_H 46
+#define PARTY_Y0 16
+#define CARD_H   46
 
 static void draw_member(const gs_member_t *m, float y) {
     char s[24];
     window(8, y, 304, CARD_H - 2);
     portraits_draw(m->id, 16, y + 6);
 
-    /* Left column, laid out like the game's party box. */
-    text(game_state_char_name(m->id), 48, y + 5, COL_TEXT);
-    text("LV", 48, y + 17, COL_TEXT);
+    /* Left column: Name, LV, HP, and subtle HP gauge bar. */
+    text(game_state_char_name(m->id), 48, y + 4, COL_TEXT);
+    text("LV", 48, y + 15, COL_TEXT);
     snprintf(s, sizeof s, "%u", (unsigned)m->level);
-    text_right(s, 136, y + 17, COL_TEXT);
-    text("HP", 48, y + 29, COL_TEXT);
+    text_right(s, 144, y + 15, COL_TEXT);
+    text("HP", 48, y + 25, COL_TEXT);
     snprintf(s, sizeof s, "%3u/%3u", (unsigned)m->hp, (unsigned)m->max_hp);
-    text_right(s, 136, y + 29, m->hp * 4 <= m->max_hp ? COL_LOW : COL_TEXT);
+    text_right(s, 144, y + 25, m->hp * 4 <= m->max_hp ? COL_LOW : COL_TEXT);
+    draw_hp_bar(48, y + 36, 96, 4, m->hp, m->max_hp);
 
     /* Right column: what they have equipped. */
     const uint8_t gear[3] = { m->weapon, m->armor, m->accessory };
     for (int i = 0; i < 3; i++) {
-        if (gear[i] == GS_NONE) text("--", 160, y + 5 + i * 12, COL_DIM);
-        else item(gear[i], 160, y + 5 + i * 12, COL_TEXT);
+        if (gear[i] == GS_NONE) text("--", 158, y + 5 + i * 12, COL_DIM);
+        else item(gear[i], 158, y + 5 + i * 12, COL_TEXT);
     }
+}
+
+static void draw_member_detail(const game_state_t *gs, const gs_member_t *m) {
+    char s[32];
+
+    /* Top summary window: portrait, Name, LV, EXP, HP + gauge, FP + gauge. */
+    window(8, 16, 304, 56);
+    portraits_draw(m->id, 18, 28);
+    text(game_state_char_name(m->id), 54, 23, COL_TEXT);
+    snprintf(s, sizeof s, "LV %u", (unsigned)m->level);
+    text(s, 144, 23, COL_TEXT);
+    snprintf(s, sizeof s, "EXP %u", (unsigned)m->exp);
+    text_right(s, 300, 23, COL_TEXT);
+
+    text("HP", 54, 39, COL_TEXT);
+    snprintf(s, sizeof s, "%u/%u", (unsigned)m->hp, (unsigned)m->max_hp);
+    text_right(s, 168, 39, m->hp * 4 <= m->max_hp ? COL_LOW : COL_TEXT);
+    draw_hp_bar(54, 54, 114, 5, m->hp, m->max_hp);
+
+    text("FP", 184, 39, COL_TEXT);
+    snprintf(s, sizeof s, "%u/%u", (unsigned)gs->fp, (unsigned)gs->max_fp);
+    text_right(s, 300, 39, COL_TEXT);
+    draw_fp_bar(184, 54, 116, 5, gs->fp, gs->max_fp);
+
+    /* Left combat stats window. */
+    window(8, 74, 146, 118);
+    static const char *const k_stat_lbl[5] = {
+        "Speed", "Attack", "Defense", "Mg.Atk", "Mg.Def",
+    };
+    const unsigned vals[5] = {
+        m->speed, m->attack, m->defense, m->mag_attack, m->mag_defense,
+    };
+    for (int i = 0; i < 5; i++) {
+        float sy = 82.0f + i * 20.0f;
+        text(k_stat_lbl[i], 18, sy, COL_TEXT);
+        snprintf(s, sizeof s, "%u", vals[i]);
+        text_right(s, 142, sy, COL_TEXT);
+    }
+
+    /* Right equipped gear window. */
+    window(158, 74, 154, 118);
+    static const char *const k_gear_lbl[3] = { "Weapon", "Armor", "Accessory" };
+    const uint8_t gear[3] = { m->weapon, m->armor, m->accessory };
+    for (int i = 0; i < 3; i++) {
+        float gy = 81.0f + i * 34.0f;
+        text(k_gear_lbl[i], 168, gy, COL_DIM);
+        if (gear[i] == GS_NONE) text("-- None --", 168, gy + 14.0f, COL_DIM);
+        else item(gear[i], 168, gy + 14.0f, COL_TEXT);
+    }
+
+    text_center("Tap card to return to party", SCR_W / 2.0f, 196, COL_DIM);
 }
 
 static void draw_party(const game_state_t *gs) {
     char s[32];
     if (!gs->valid) {
+        s_detail_slot = -1;
         draw_no_game();
         return;
     }
-    for (int i = 0; i < gs->count; i++) draw_member(&gs->member[i], 20 + i * CARD_H);
+    if (s_detail_slot >= gs->count) s_detail_slot = -1;
+    if (s_detail_slot >= 0) {
+        draw_member_detail(gs, &gs->member[s_detail_slot]);
+        return;
+    }
 
-    window(8, 160, 304, 48);
-    text("Flowers", 18, 168, COL_TEXT);
+    for (int i = 0; i < gs->count; i++) draw_member(&gs->member[i], PARTY_Y0 + i * CARD_H);
+
+    window(8, 154, 304, 56);
+    text("Flowers", 18, 159, COL_TEXT);
     snprintf(s, sizeof s, "%u/%u", (unsigned)gs->fp, (unsigned)gs->max_fp);
-    text_right(s, 150, 168, COL_TEXT);
-    text("Coins", 168, 168, COL_TEXT);
+    text_right(s, 148, 159, COL_TEXT);
+    draw_fp_bar(18, 173, 130, 5, gs->fp, gs->max_fp);
+
+    text("Coins", 166, 159, COL_TEXT);
     snprintf(s, sizeof s, "%u", (unsigned)gs->coins);
-    text_right(s, 300, 168, COL_TEXT);
-    text("Frog Coins", 168, 184, COL_TEXT);
+    text_right(s, 300, 159, COL_TEXT);
+    text("Frog Coins", 166, 174, COL_TEXT);
     snprintf(s, sizeof s, "%u", (unsigned)gs->frog_coins);
-    text_right(s, 300, 184, COL_TEXT);
-    if (gs->in_battle) text("In battle", 18, 184, COL_DIM);
+    text_right(s, 300, 174, COL_TEXT);
+
+    text(game_state_room_name(gs->room), 18, 190, COL_TEXT);
+    if (gs->in_battle) text_right("In battle", 300, 190, COL_LOW);
 }
 
 static void draw_items(const game_state_t *gs) {
@@ -249,40 +390,171 @@ static void draw_items(const game_state_t *gs) {
 }
 
 static const char *setting_value(int row) {
+    static char buf[16];
     switch (row) {
     case SET_SCREEN: return video_scale_name(video_scale());
+    case SET_WIDE:   return g_settings.widescreen ? "On" : "Off";
+    case SET_FRAMESKIP:
+        if (g_settings.frameskip == FRAMESKIP_AUTO) return "Auto";
+        if (g_settings.frameskip == 0) return "Off";
+        snprintf(buf, sizeof buf, "%d", g_settings.frameskip);
+        return buf;
+    case SET_NATIVE:
+        if (!s_native_avail) return "N/A";
+        switch (g_settings.native) {
+        case NATIVE_AUTO: return s_new3ds ? "Auto: Full" : "Auto: Hot";
+        case NATIVE_FULL: return "Full";
+        case NATIVE_HOT:  return "Hot: O3DS";
+        default:          return "Off";
+        }
+    case SET_FF_SPEED:
+        snprintf(buf, sizeof buf, "%dx", g_settings.ff_speed);
+        return buf;
+    case SET_FF_MODE:
+        switch (g_settings.ff_mode) {
+        case FF_HOLD_ZR:   return "Hold: fast";
+        case FF_TOGGLE_ZR: return "Tap: fast on/off";
+        default:           return "Nothing";
+        }
     case SET_FPS:    return g_settings.show_fps ? "On" : "Off";
     default:         return "";
     }
 }
 
 static void draw_settings(void) {
-    static const char *const labels[SET_COUNT] = { "Screen", "FPS counter" };
+    static const char *const labels[SET_COUNT] = {
+        "Screen", "Widescreen", "Frame skip", "SA-1 native",
+        "Fast forward", "ZR button", "FPS counter",
+    };
     for (int i = 0; i < SET_COUNT; i++) {
         float y = SET_Y0 + i * SET_ROW;
+        u32 vc = (i == SET_NATIVE && !s_native_avail) ? COL_DIM : COL_TEXT;
         window(8, y, 304, SET_ROW - 4);
-        text(labels[i], 20, y + 9, COL_TEXT);
-        text_right(setting_value(i), 298, y + 9, COL_TEXT);
+        text(labels[i], 20, y + 5, COL_TEXT);
+        text_right(setting_value(i), 298, y + 5, vc);
     }
-    text_center("Tap a row to change it", SCR_W / 2.0f, SET_Y0 + SET_COUNT * SET_ROW + 6, COL_DIM);
+    text_center("Tap a row to change it", SCR_W / 2.0f, SET_Y0 + SET_COUNT * SET_ROW, COL_DIM);
+}
+
+static bool armed(int slot, bool load) {
+    return s_armed_slot == slot && s_armed_load == load && osGetTime() - s_armed_at < ARM_MS;
+}
+
+static void button(const char *label, float x, float y, bool enabled) {
+    window(x, y, ST_BTN_W, ST_BTN_H);
+    text_center(label, x + ST_BTN_W / 2.0f, y + 7, enabled ? COL_TEXT : COL_DIM);
+}
+
+static void draw_states(void) {
+    char s[40];
+    for (int i = 0; i < STATE_SLOTS; i++) {
+        const state_info_t *in = savestate_info(i);
+        float y = ST_Y0 + i * ST_ROW;
+        window(8, y, 304, ST_ROW - 4);
+        snprintf(s, sizeof s, "Slot %d", i + 1);
+        text(s, 20, y + 10, COL_TEXT);
+        if (in->exists && in->when) {
+            struct tm *tm = localtime(&in->when);
+            if (tm) strftime(s, sizeof s, "%b %d  %H:%M", tm);
+            else snprintf(s, sizeof s, "Saved");
+            text(s, 20, y + 28, COL_DIM);
+        } else {
+            text(in->exists ? "Saved" : "Empty", 20, y + 28, COL_DIM);
+        }
+        float bx = 312 - 10 - 2 * ST_BTN_W - 6, by = y + (ST_ROW - 4 - ST_BTN_H) / 2.0f;
+        button(armed(i, false) ? "Sure?" : "Save", bx, by, true);
+        button(armed(i, true) ? "Sure?" : "Load", bx + ST_BTN_W + 6, by, in->exists);
+    }
+    text_center("In-game saves are never rolled back", SCR_W / 2.0f, ST_Y0 + STATE_SLOTS * ST_ROW + 2, COL_DIM);
+}
+
+static ui_action_t tap_states(int x, int y) {
+    ui_action_t act = { UI_ACT_NONE, 0 };
+    if (y < ST_Y0) return act;
+    int slot = (y - ST_Y0) / ST_ROW;
+    if (slot < 0 || slot >= STATE_SLOTS) return act;
+    float bx = 312 - 10 - 2 * ST_BTN_W - 6;
+    float by = ST_Y0 + slot * ST_ROW + (ST_ROW - 4 - ST_BTN_H) / 2.0f;
+    if (y < by - 4 || y > by + ST_BTN_H + 4) return act;
+    bool load;
+    if (x >= bx && x < bx + ST_BTN_W) load = false;
+    else if (x >= bx + ST_BTN_W + 6 && x < bx + 2 * ST_BTN_W + 6) load = true;
+    else return act;
+    if (load && !savestate_info(slot)->exists) return act;
+    if (armed(slot, load)) {
+        s_armed_slot = -1;
+        act.kind = load ? UI_ACT_STATE_LOAD : UI_ACT_STATE_SAVE;
+        act.slot = slot;
+        return act;
+    }
+    s_armed_slot = slot;
+    s_armed_load = load;
+    s_armed_at = osGetTime();
+    return act;
+}
+
+void ui_draw_top_notice(C3D_RenderTarget *top, const char *error) {
+    (void)top;   /* the scene is already open on the top screen */
+    static const char *const lines[] = {
+        "Super Mario RPG 3DS",
+        "",
+        "This app needs your own copy of the game.",
+        "See the bottom screen for what to do.",
+        "",
+        "START + SELECT quits",
+    };
+    C2D_TextBufClear(s_sysbuf);
+    for (unsigned i = 0; i < sizeof lines / sizeof lines[0]; i++) {
+        if (!lines[i][0]) continue;
+        C2D_Text t;
+        C2D_TextParse(&t, s_sysbuf, lines[i]);
+        C2D_TextOptimize(&t);
+        float w = 0, h = 0, sc = i == 0 ? 0.8f : 0.55f;
+        C2D_TextGetDimensions(&t, sc, sc, &w, &h);
+        C2D_DrawText(&t, C2D_WithColor, (400.0f - w) / 2.0f, 60.0f + i * 22.0f, 0.5f, sc, sc,
+                     i == 0 ? COL_WHITE : COL_DIM);
+    }
+    (void)error;
+}
+
+void ui_notify(const char *msg) {
+    snprintf(s_note, sizeof s_note, "%s", msg);
+    s_note_at = osGetTime();
+}
+
+void ui_cycle_page(int delta) {
+    int p = (s_page + (delta % PAGE_COUNT) + PAGE_COUNT) % PAGE_COUNT;
+    s_page = p;
+    if (s_page == PAGE_STATES) savestate_scan();
+    s_armed_slot = -1;
 }
 
 static void draw_info(const ui_stats_t *st, const game_state_t *gs) {
     char s[64];
-    window(8, 20, 304, 160);
-    float y = 30;
+    window(8, 16, 304, 176);
+    float y = 24;
 #define ROW(label, ...) do { snprintf(s, sizeof s, __VA_ARGS__); \
-        text(label, 18, y, COL_TEXT); text_right(s, 300, y, COL_TEXT); y += 14; } while (0)
-    ROW("FPS", "%.1f", (double)st->fps);
+        text(label, 18, y, COL_TEXT); text_right(s, 300, y, COL_TEXT); y += 13; } while (0)
+    ROW("FPS", "%.1f%s", (double)st->fps, st->fast_forward ? " >>" : "");
     ROW("Emulation", "%.2f ms", (double)st->emu_ms);
+    {
+        int tier = st->native_active ? settings_resolve_native(g_settings.native, st->new3ds) : NATIVE_OFF;
+        const char *eng = tier == NATIVE_FULL ? "Native: Full"
+                        : tier == NATIVE_HOT  ? "Native: Hot"
+                                              : "Interpreter";
+        ROW("SA-1 engine", "%s", eng);
+    }
+    ROW("Console", "%s", st->new3ds ? "New 3DS" : "Old 3DS");
+    ROW("Renderer", "%s", st->render_mode ? st->render_mode : "?");
+    ROW("Drawn frames", "%.0f%%  %.1f ms", (double)st->drawn_pct, (double)st->worker_ms);
     ROW("Frame", "%llu", (unsigned long long)st->frame);
     ROW("Lines", "%d", st->lines);
     ROW("Audio", "%s %u", st->audio_on ? "On" : "Off", st->underruns);
     ROW("Saves written", "%u", st->saves);
     ROW("Pad", "%04X", (unsigned)st->pad);
-    if (gs->valid) ROW("Room", "%03X", (unsigned)gs->room);
+    if (gs->valid) ROW("Location", "%s #%03X", game_state_room_name(gs->room), (unsigned)gs->room);
 #undef ROW
-    text_center("START+SELECT quits", SCR_W / 2.0f, 188, COL_DIM);
+    text_center("START+SELECT quits", SCR_W / 2.0f, 196, COL_DIM);
 }
 
 static void draw_tabs(void) {
@@ -297,28 +569,71 @@ static void draw_tabs(void) {
     }
 }
 
-void ui_tap(int x, int y) {
+ui_action_t ui_tap(int x, int y) {
+    ui_action_t none = { UI_ACT_NONE, 0 };
     if (y >= TAB_Y) {
         int p = x * PAGE_COUNT / SCR_W;
         if (p >= 0 && p < PAGE_COUNT) s_page = p;
-        return;
+        if (s_page == PAGE_STATES) savestate_scan();
+        s_armed_slot = -1;
+        return none;
+    }
+    if (s_page == PAGE_PARTY) {
+        if (!s_gs_valid || s_gs_count < 1) return none;
+        if (s_detail_slot >= 0) {
+            s_detail_slot = -1;
+            return none;
+        }
+        if (x >= 8 && x < 312 && y >= PARTY_Y0) {
+            int slot = (y - PARTY_Y0) / CARD_H;
+            int rel  = (y - PARTY_Y0) % CARD_H;
+            if (slot >= 0 && slot < s_gs_count && rel < CARD_H - 2)
+                s_detail_slot = slot;
+        }
+        return none;
     }
     if (s_page == PAGE_ITEMS) {
         if (y < 20) s_show_gear = x >= 310 - text_w("Equip") - 14;
-        return;
+        return none;
     }
-    if (s_page != PAGE_SETTINGS || y < SET_Y0) return;
+    if (s_page == PAGE_STATES) return tap_states(x, y);
+    if (s_page != PAGE_SETTINGS || y < SET_Y0) return none;
     int row = (y - SET_Y0) / SET_ROW;
     switch (row) {
     case SET_SCREEN: g_settings.scale = (video_scale() + 1) % VIDEO_SCALE_COUNT; break;
+    case SET_WIDE:   g_settings.widescreen = !g_settings.widescreen; break;
+    case SET_FRAMESKIP:   /* Auto, Off, 1, 2, 3, Auto, ... */
+        g_settings.frameskip = g_settings.frameskip >= FRAMESKIP_MAX ? FRAMESKIP_AUTO
+                                                                     : g_settings.frameskip + 1;
+        break;
+    case SET_NATIVE:
+        if (!s_native_avail) {
+            ui_notify("SA-1 native unavailable");
+            return none;
+        }
+        switch (g_settings.native) {
+        case NATIVE_AUTO: g_settings.native = NATIVE_FULL; break;
+        case NATIVE_FULL: g_settings.native = NATIVE_HOT;  break;
+        case NATIVE_HOT:  g_settings.native = NATIVE_OFF;  break;
+        default:          g_settings.native = NATIVE_AUTO; break;
+        }
+        break;
+    case SET_FF_SPEED: g_settings.ff_speed = g_settings.ff_speed >= 4 ? 2 : g_settings.ff_speed + 1; break;
+    case SET_FF_MODE:  g_settings.ff_mode = (g_settings.ff_mode + 1) % FF_MODE_COUNT; break;
     case SET_FPS:    g_settings.show_fps = !g_settings.show_fps; break;
-    default:         return;
+    default:         return none;
     }
     settings_save();
+    return none;
 }
 
 void ui_draw(C3D_RenderTarget *bottom, const game_state_t *gs, const ui_stats_t *st) {
     char s[32];
+    s_gs_valid = gs->valid;
+    s_gs_count = gs->count;
+    s_native_avail = st->native_available;
+    s_new3ds = st->new3ds;
+
     C2D_TextBufClear(s_sysbuf);
     C2D_TargetClear(bottom, COL_BG);
     C2D_SceneBegin(bottom);
@@ -330,16 +645,40 @@ void ui_draw(C3D_RenderTarget *bottom, const game_state_t *gs, const ui_stats_t 
     }
 
     if (s_page != PAGE_ITEMS && g_settings.show_fps) {
-        snprintf(s, sizeof s, "%.1f fps", (double)st->fps);
-        text_right(s, 310, 6, COL_TEXT);
+        snprintf(s, sizeof s, "%.1f fps%s", (double)st->fps, st->fast_forward ? " >>" : "");
+        text_right(s, 310, 2, COL_TEXT);
+    } else if (s_page != PAGE_ITEMS && st->fast_forward) {
+        text_right(">>", 310, 2, COL_TEXT);
     }
 
-    switch (s_page) {
+    switch (st->error ? -1 : s_page) {
     case PAGE_PARTY:    draw_party(gs); break;
     case PAGE_ITEMS:    draw_items(gs); break;
+    case PAGE_STATES:   draw_states(); break;
     case PAGE_SETTINGS: draw_settings(); break;
     case PAGE_INFO:     draw_info(st, gs); break;
     }
-    if (st->error) text(st->error, 10, 196, COL_LOW);
+    if (st->error) {
+        /* Can't start (no or wrong ROM): the explanation, line by line,
+         * over whatever page is open. */
+        char line[64];
+        const char *p = st->error;
+        float y = 104;
+        window(8, 92, 304, 114);
+        while (*p && y < 196) {
+            const char *nl = strchr(p, '\n');
+            size_t n = nl ? (size_t)(nl - p) : strlen(p);
+            if (n >= sizeof line) n = sizeof line - 1;
+            memcpy(line, p, n);
+            line[n] = 0;
+            text_center(line, SCR_W / 2.0f, y, y == 104 ? COL_LOW : COL_TEXT);
+            y += 16;
+            p += n + (nl ? 1 : 0);
+        }
+    } else if (s_note[0] && osGetTime() - s_note_at < NOTE_MS) {
+        rect(64, 186, 192, 20, COL_BG);           /* windows are see-through */
+        window(60, 182, 200, 28);
+        text_center(s_note, SCR_W / 2.0f, 190, COL_TEXT);
+    }
     draw_tabs();
 }

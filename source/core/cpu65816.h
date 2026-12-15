@@ -11,6 +11,7 @@
 #include <stdint.h>
 
 #define CPU_PAGES 4096   /* 24-bit space / 4 KB */
+#define CPU_SHARED 0x80  /* rcost flag, see cpu65816_t.rcost */
 
 #define PF_C 0x01
 #define PF_Z 0x02
@@ -25,13 +26,20 @@ typedef struct cpu65816 {
     uint16_t a, x, y, s, d, pc;
     uint8_t  db, pb, p, e;
     uint8_t  mdr;           /* last bus value (open bus) */
-    uint8_t  nmi_pending;   /* edge latched by the machine */
-    uint8_t  irq_line;      /* level, set by the machine */
-    uint8_t  waiting;       /* 1: WAI / sleep until interrupt;
-                               2: sleep until the next scheduler event;
-                               3: sleep until a watched byte changes */
-    uint8_t  stopped;       /* STP */
     uint8_t  io_cost;       /* master clocks per internal operation */
+    /* Everything that can interrupt straight-line execution, readable as
+     * one word (attn != 0) so the interpreter checks it with one load. */
+    union {
+        struct {
+            uint8_t nmi_pending;   /* edge latched by the machine */
+            uint8_t irq_line;      /* level, set by the machine */
+            uint8_t waiting;       /* 1: WAI / sleep until interrupt;
+                                      2: sleep until the next scheduler event;
+                                      3: sleep until a watched byte changes */
+            uint8_t stopped;       /* STP */
+        };
+        uint32_t attn;
+    };
     int64_t  clock;         /* master clocks */
 
     /* Vector override: returns nonzero and sets *out to use instead of the
@@ -44,7 +52,9 @@ typedef struct cpu65816 {
 
     uint8_t *rpage[CPU_PAGES];  /* base of the 4 KB page, or NULL */
     uint8_t *wpage[CPU_PAGES];
-    uint8_t  rcost[CPU_PAGES];  /* master clocks per access */
+    uint8_t  rcost[CPU_PAGES];  /* master clocks per access; bit 7 (CPU_SHARED):
+                                   memory another CPU also uses, call sync_hook
+                                   with the access time first */
 
     uint64_t insns;             /* instructions executed (stats) */
     uint64_t idle_skips;        /* idle-loop slice skips (stats) */
@@ -57,6 +67,20 @@ typedef struct cpu65816 {
     const uint8_t *watch_ptr[4];
     uint8_t  watch_val[4];
     uint8_t  is_scpu;           /* $4210/$4212 polls are time-dependent */
+    /* "Virtual spinning" for poll loops with exit branches (S-CPU): the
+     * loop runs one extra iteration to measure its period, then sleeps;
+     * the machine wakes it in phase with where the spinning loop would be
+     * (see snes.c run_until). spin_period > 0 while such a sleep is on. */
+    uint8_t  idle_exitbr;       /* set by cpu_idle_loop: the loop had exit branches */
+    uint8_t  spin_armed;
+    uint32_t spin_key;          /* bank:pc of the loop's backward branch */
+    int64_t  spin_t0;           /* start of the iteration after the measured one */
+    int32_t  spin_period;
+    int32_t  wake_poll;         /* clocks between wake_watch checks (0 = 32) */
+    uint8_t  native_on;         /* use translated code where there is some (native.h) */
+    /* Called before an access to a CPU_SHARED page, with the clock the
+     * access happens at (the S-CPU brings the SA-1 up to that time). */
+    void   (*sync_hook)(void *ctx, int64_t now);
     /* Memory only this CPU (incl. its interrupt handlers) can write: a poll
      * loop reading only this range can sleep until an interrupt. */
     const uint8_t *excl_lo, *excl_hi;
@@ -72,6 +96,9 @@ void cpu_reset(cpu65816_t *c);
 /* Runs until clock >= until (or the CPU is waiting/stopped, in which case
  * the clock jumps to `until`). */
 void cpu_run(cpu65816_t *c, int64_t until);
+/* cpu_run for a short span (< 2^30 master clocks) and no wake_watch: one
+ * pass, no chunking loop. Used for the S-CPU/SA-1 interleave slices. */
+void cpu_run_slice(cpu65816_t *c, int64_t until);
 
 /* True when a waiting==3 CPU's watched memory changed (it must run). */
 static inline int cpu_watch_fired(const cpu65816_t *c) {

@@ -19,7 +19,10 @@
  */
 #include "ppu.h"
 
+#include <stddef.h>
 #include <string.h>
+
+typedef char ppu_tc2_align_check[(offsetof(ppu_t, tc2) & 3) == 0 ? 1 : -1];
 
 #define PPU1_VERSION 1
 #define PPU2_VERSION 3   /* 5C78 revision 3 (most common; bsnes default) */
@@ -234,22 +237,48 @@ void ppu_reset(ppu_t *p)
 }
 
 /* Planar -> chunky: s_plane_lo[b] holds pixels 0-3 (one byte each, left
- * pixel in the lowest byte) of bitplane byte b, s_plane_hi[b] pixels 4-7. */
+ * pixel in the lowest byte) of bitplane byte b, s_plane_hi[b] pixels 4-7.
+ * s_bitrev8[b] reverses bits 7..0 -> 0..7 for tile opacity row masks.
+ * s_bright_rg / s_bright_b apply brightness 0..15 in 2 table lookups. */
 static uint32_t s_plane_lo[256], s_plane_hi[256];
+static uint8_t  s_bitrev8[256];
+static uint16_t s_bright_rg[16][1024];
+static uint16_t s_bright_b[16][32];
+
+static inline uint16_t apply_bright(unsigned c, const uint16_t *lut_rg, const uint16_t *lut_b)
+{
+    return (uint16_t)(lut_rg[c & 0x3FFu] | lut_b[(c >> 10) & 31u]);
+}
 
 static void build_plane_lut(void)
 {
     static int built;
-    int b, i;
+    int b, i, l, c;
     if (built) return;
     for (b = 0; b < 256; b++) {
         uint32_t lo = 0, hi = 0;
+        uint8_t rev = 0;
         for (i = 0; i < 4; i++) {
             if (b & (0x80 >> i)) lo |= 1u << (8 * i);
             if (b & (0x08 >> i)) hi |= 1u << (8 * i);
         }
+        for (i = 0; i < 8; i++) {
+            if (b & (0x80 >> i)) rev |= (uint8_t)(1u << i);
+        }
         s_plane_lo[b] = lo;
         s_plane_hi[b] = hi;
+        s_bitrev8[b] = rev;
+    }
+    for (l = 0; l < 16; l++) {
+        for (c = 0; c < 32; c++) {
+            unsigned v = (unsigned)((c * l * 2 + 15) / 30);
+            s_bright_b[l][c] = (uint16_t)(v << 10);
+        }
+        for (c = 0; c < 1024; c++) {
+            unsigned r = (unsigned)(((c & 31) * l * 2 + 15) / 30);
+            unsigned g = (unsigned)((((c >> 5) & 31) * l * 2 + 15) / 30);
+            s_bright_rg[l][c] = (uint16_t)(r | (g << 5));
+        }
     }
     built = 1;
 }
@@ -380,14 +409,14 @@ void ppu_write(ppu_t *p, uint8_t reg, uint8_t val)
         }
         p->cg_ff ^= 1;
         break;
-    case 0x23: p->w12sel = val; p->win_dirty = 1; break;
-    case 0x24: p->w34sel = val; p->win_dirty = 1; break;
-    case 0x25: p->wobjsel = val; p->win_dirty = 1; break;
+    case 0x23: if (p->w12sel != val)  { p->w12sel = val;  p->win_dirty = 1; } break;
+    case 0x24: if (p->w34sel != val)  { p->w34sel = val;  p->win_dirty = 1; } break;
+    case 0x25: if (p->wobjsel != val) { p->wobjsel = val; p->win_dirty = 1; } break;
     case 0x26: case 0x27: case 0x28: case 0x29:
         if (p->wh[reg - 0x26] != val) { p->wh[reg - 0x26] = val; p->win_dirty = 1; }
         break;
-    case 0x2A: p->wbglog = val; p->win_dirty = 1; break;
-    case 0x2B: p->wobjlog = val; p->win_dirty = 1; break;
+    case 0x2A: if (p->wbglog != val)  { p->wbglog = val;  p->win_dirty = 1; } break;
+    case 0x2B: if (p->wobjlog != val) { p->wobjlog = val; p->win_dirty = 1; } break;
     case 0x2C: p->tm = val & 0x1F; break;
     case 0x2D: p->ts = val & 0x1F; break;
     case 0x2E: p->tmw = val & 0x1F; break;
@@ -552,40 +581,83 @@ static inline uint16_t bg_map_entry(const ppu_t *p, int bg, unsigned px, unsigne
     return p->vram[(((sc & 0xFC) << 8) + off) & 0x7FFF];
 }
 
+static inline void store_tile_row(uint8_t *dst, uint32_t lo, uint32_t hi)
+{
+#if defined(__BYTE_ORDER__) && __BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__
+    memcpy(dst, &lo, 4);
+    memcpy(dst + 4, &hi, 4);
+#else
+    dst[0] = (uint8_t)lo;
+    dst[1] = (uint8_t)(lo >> 8);
+    dst[2] = (uint8_t)(lo >> 16);
+    dst[3] = (uint8_t)(lo >> 24);
+    dst[4] = (uint8_t)hi;
+    dst[5] = (uint8_t)(hi >> 8);
+    dst[6] = (uint8_t)(hi >> 16);
+    dst[7] = (uint8_t)(hi >> 24);
+#endif
+}
+
 /* Decode a whole 8x8 character (2/4/8 bpp, starting at VRAM word `base`)
  * into 64 chunky bytes. */
 static void decode_tile(const ppu_t *p, uint8_t *dst, uint8_t *mask, unsigned base, int bpp)
 {
     int r;
-    for (r = 0; r < 8; r++) {
-        unsigned w0 = p->vram[(base + r) & 0x7FFF];
-        uint32_t lo = s_plane_lo[w0 & 0xFF] | (s_plane_lo[w0 >> 8] << 1);
-        uint32_t hi = s_plane_hi[w0 & 0xFF] | (s_plane_hi[w0 >> 8] << 1);
-        if (bpp >= 4) {
-            unsigned w1 = p->vram[(base + r + 8) & 0x7FFF];
-            lo |= (s_plane_lo[w1 & 0xFF] << 2) | (s_plane_lo[w1 >> 8] << 3);
-            hi |= (s_plane_hi[w1 & 0xFF] << 2) | (s_plane_hi[w1 >> 8] << 3);
-            if (bpp == 8) {
-                unsigned w2 = p->vram[(base + r + 16) & 0x7FFF];
-                unsigned w3 = p->vram[(base + r + 24) & 0x7FFF];
-                lo |= (s_plane_lo[w2 & 0xFF] << 4) | (s_plane_lo[w2 >> 8] << 5) |
-                      (s_plane_lo[w3 & 0xFF] << 6) | (s_plane_lo[w3 >> 8] << 7);
-                hi |= (s_plane_hi[w2 & 0xFF] << 4) | (s_plane_hi[w2 >> 8] << 5) |
-                      (s_plane_hi[w3 & 0xFF] << 6) | (s_plane_hi[w3 >> 8] << 7);
+    if (bpp == 4) {
+        for (r = 0; r < 8; r++) {
+            unsigned w0 = p->vram[(base + (unsigned)r) & 0x7FFF];
+            unsigned w1 = p->vram[(base + (unsigned)r + 8) & 0x7FFF];
+            unsigned orw = w0 | w1;
+            uint32_t lo, hi;
+            if (!orw) {
+                memset(dst + r * 8, 0, 8);
+                mask[r] = 0;
+                continue;
             }
+            lo = s_plane_lo[w0 & 0xFF] | (s_plane_lo[w0 >> 8] << 1) |
+                 (s_plane_lo[w1 & 0xFF] << 2) | (s_plane_lo[w1 >> 8] << 3);
+            hi = s_plane_hi[w0 & 0xFF] | (s_plane_hi[w0 >> 8] << 1) |
+                 (s_plane_hi[w1 & 0xFF] << 2) | (s_plane_hi[w1 >> 8] << 3);
+            store_tile_row(dst + r * 8, lo, hi);
+            mask[r] = s_bitrev8[(orw | (orw >> 8)) & 0xFF];
         }
-        dst[r * 8 + 0] = (uint8_t)lo;
-        dst[r * 8 + 1] = (uint8_t)(lo >> 8);
-        dst[r * 8 + 2] = (uint8_t)(lo >> 16);
-        dst[r * 8 + 3] = (uint8_t)(lo >> 24);
-        dst[r * 8 + 4] = (uint8_t)hi;
-        dst[r * 8 + 5] = (uint8_t)(hi >> 8);
-        dst[r * 8 + 6] = (uint8_t)(hi >> 16);
-        dst[r * 8 + 7] = (uint8_t)(hi >> 24);
-        {
-            unsigned m = 0, i;
-            for (i = 0; i < 8; i++) if (dst[r * 8 + i]) m |= 1u << i;
-            mask[r] = (uint8_t)m;
+    } else if (bpp == 2) {
+        for (r = 0; r < 8; r++) {
+            unsigned w0 = p->vram[(base + (unsigned)r) & 0x7FFF];
+            uint32_t lo, hi;
+            if (!w0) {
+                memset(dst + r * 8, 0, 8);
+                mask[r] = 0;
+                continue;
+            }
+            lo = s_plane_lo[w0 & 0xFF] | (s_plane_lo[w0 >> 8] << 1);
+            hi = s_plane_hi[w0 & 0xFF] | (s_plane_hi[w0 >> 8] << 1);
+            store_tile_row(dst + r * 8, lo, hi);
+            mask[r] = s_bitrev8[(w0 | (w0 >> 8)) & 0xFF];
+        }
+    } else {
+        for (r = 0; r < 8; r++) {
+            unsigned w0 = p->vram[(base + (unsigned)r) & 0x7FFF];
+            unsigned w1 = p->vram[(base + (unsigned)r + 8) & 0x7FFF];
+            unsigned w2 = p->vram[(base + (unsigned)r + 16) & 0x7FFF];
+            unsigned w3 = p->vram[(base + (unsigned)r + 24) & 0x7FFF];
+            unsigned orw = w0 | w1 | w2 | w3;
+            uint32_t lo, hi;
+            if (!orw) {
+                memset(dst + r * 8, 0, 8);
+                mask[r] = 0;
+                continue;
+            }
+            lo = s_plane_lo[w0 & 0xFF] | (s_plane_lo[w0 >> 8] << 1) |
+                 (s_plane_lo[w1 & 0xFF] << 2) | (s_plane_lo[w1 >> 8] << 3) |
+                 (s_plane_lo[w2 & 0xFF] << 4) | (s_plane_lo[w2 >> 8] << 5) |
+                 (s_plane_lo[w3 & 0xFF] << 6) | (s_plane_lo[w3 >> 8] << 7);
+            hi = s_plane_hi[w0 & 0xFF] | (s_plane_hi[w0 >> 8] << 1) |
+                 (s_plane_hi[w1 & 0xFF] << 2) | (s_plane_hi[w1 >> 8] << 3) |
+                 (s_plane_hi[w2 & 0xFF] << 4) | (s_plane_hi[w2 >> 8] << 5) |
+                 (s_plane_hi[w3 & 0xFF] << 6) | (s_plane_hi[w3 >> 8] << 7);
+            store_tile_row(dst + r * 8, lo, hi);
+            mask[r] = s_bitrev8[(orw | (orw >> 8)) & 0xFF];
         }
     }
 }
@@ -625,6 +697,12 @@ static inline int win_bit(const uint32_t *m, int x)
     return (int)((m[x >> 5] >> (x & 31)) & 1u);
 }
 
+/* Widescreen masks (win_mask_ws) are offset by PPU_WS_MAX. */
+static inline int win_bit_ws(const uint32_t *m, int x, int moff)
+{
+    return win_bit(m, x + moff);
+}
+
 /* Screen depth buffer for the direct compose path. */
 typedef struct {
     uint8_t  *z;      /* depth, 0 = backdrop */
@@ -632,11 +710,12 @@ typedef struct {
     uint8_t  *l;      /* layer id (main screen only, else NULL) */
     const uint8_t  *zt;    /* z table for this layer: [pri] -> depth */
     const uint32_t *mask;  /* window mask for this layer, or NULL */
+    int moff;              /* bit index of x = 0 in mask (wide masks: PPU_WS_MAX) */
 } scr_t;
 
 static inline void put_px(scr_t *s, int x, unsigned zz, uint16_t c, uint8_t lid)
 {
-    if (zz > s->z[x] && !(s->mask && win_bit(s->mask, x))) {
+    if (zz > s->z[x] && !(s->mask && win_bit_ws(s->mask, x, s->moff))) {
         s->z[x] = (uint8_t)zz;
         s->c[x] = c;
         if (s->l) s->l[x] = lid;
@@ -644,72 +723,261 @@ static inline void put_px(scr_t *s, int x, unsigned zz, uint16_t c, uint8_t lid)
 }
 
 /* Same tile walk as render_bg_fast, but drawn straight into the main and/or
- * sub screen depth buffers. Transparent tile rows are skipped whole. */
-static void draw_bg_direct(ppu_t *p, int bg, int bpp, int y, int mode, scr_t *ms, scr_t *ss)
+ * sub screen depth buffers. Transparent tile rows are skipped whole.
+ * z_max bounds all depth values currently in the single target screen's z. */
+static void draw_bg_direct(ppu_t *p, int bg, int bpp, int y, int mode, scr_t *ms, scr_t *ss,
+                           int pad, unsigned z_max)
 {
     const int tile16 = (p->bgmode >> (4 + bg)) & 1;
     const int tsh = tile16 ? 4 : 3;
     const unsigned tmask = (1u << tsh) - 1;
     const unsigned chr_base = ((p->bgnba[bg >> 1] >> ((bg & 1) * 4)) & 0x0F) << 12;
-    const unsigned wpc = (unsigned)bpp * 4;
     const unsigned pal_base = (mode == 0) ? (unsigned)bg * 32 : 0;
     const int direct = (bpp == 8) && (p->cgwsel & 1);
     const unsigned sy = (unsigned)y + p->vofs[bg];
     const unsigned hs = p->hofs[bg];
-    int x = 0;
+    const int xend = 256 + pad;
+    const ppu_ws_ext_t *ext = (pad && p->ws_ext[bg].ok && !tile16) ? &p->ws_ext[bg] : NULL;
+    const unsigned sc = p->bgsc[bg];
+    const unsigned ty = sy >> tsh;
+    const unsigned map_row_base = ((sc & 0xFCu) << 8) + ((ty & 31u) << 5) +
+                                  (((ty & 32u) && (sc & 2u)) ? ((sc & 1u) ? 0x800u : 0x400u) : 0u);
+    const unsigned sc_x_mask = (sc & 1u) ? 32u : 0u;
+    const unsigned ty0 = sy & tmask, ty1 = tmask - ty0;
+    const int main_only = (ms != NULL && ss == NULL && !direct);
+    const int sub_only  = (ms == NULL && ss != NULL && !direct);
+    scr_t * const single = main_only ? ms : sub_only ? ss : NULL;
+    const uint32_t * const smask = single ? single->mask : NULL;
+    const int smoff = single ? single->moff : 0;
+    const uint8_t bg_u8 = (uint8_t)bg;
+    const uint32_t bg4 = (uint32_t)bg_u8 * 0x01010101u;
+    uint8_t *tc_base, *tm_base, *dirty_base;
+    unsigned chr_tbase, t_idx_mask, t_word_shift, pal_shift, pal_mask;
+    int x = -pad;
 
-    while (x < 256) {
+    if (bpp == 4) {
+        tc_base = p->tc4; tm_base = p->tm4; dirty_base = p->dirty4;
+        t_word_shift = 4; t_idx_mask = 0x7FFu; pal_shift = 4; pal_mask = ~0u;
+    } else if (bpp == 2) {
+        tc_base = p->tc2; tm_base = p->tm2; dirty_base = p->dirty2;
+        t_word_shift = 3; t_idx_mask = 0xFFFu; pal_shift = 2; pal_mask = ~0u;
+    } else {
+        tc_base = p->tc8; tm_base = p->tm8; dirty_base = p->dirty8;
+        t_word_shift = 5; t_idx_mask = 0x3FFu; pal_shift = 0; pal_mask = 0u;
+    }
+    chr_tbase = chr_base >> t_word_shift;
+
+    while (x < xend) {
         unsigned bx = (unsigned)x + hs;
         unsigned off = bx & 7;
         int n = 8 - (int)off, k;
-        uint16_t e = bg_map_entry(p, bg, bx, sy, tsh, tsh);
-        unsigned ty_in = sy & tmask;
-        unsigned hflip = (e >> 14) & 1;
-        unsigned sub, c, ppp = (e >> 10) & 7, opaque;
-        unsigned prv = (e & 0x2000) ? 2 : 1;
-        const uint8_t *row, *rmask;
-        if (n > 256 - x) n = 256 - x;
-        if (e & 0x8000) ty_in = tmask - ty_in;
-        sub = ((bx & tmask) >> 3) ^ (hflip & (unsigned)tile16);
-        c = ((e & 0x3FFu) + sub + ((ty_in >> 3) << 4)) & 0x3FF;
-        row = tile_at_m(p, chr_base + c * wpc, bpp, &rmask) + (ty_in & 7) * 8;
-        opaque = rmask[ty_in & 7];
-        if (opaque) {
-            unsigned zm = ms ? ms->zt[prv] : 0, zs = ss ? ss->zt[prv] : 0;
-            const uint8_t *rp = hflip ? row + 7 - off : row + off;
-            const int step = hflip ? -1 : 1;
-            if (direct) {
-                for (k = 0; k < n; k++, rp += step) {
-                    unsigned idx = *rp;
-                    uint16_t col;
-                    if (!idx) continue;
-                    col = direct_color(idx, ppp);
-                    if (ms) put_px(ms, x + k, zm, col, (uint8_t)bg);
-                    if (ss) put_px(ss, x + k, zs, col, (uint8_t)bg);
+        uint32_t wbits = 0;
+        uint16_t e;
+        if (n > xend - x) n = xend - x;
+        if (smask) {
+            unsigned b0 = (unsigned)(x + smoff);
+            unsigned wi = b0 >> 5, sh = b0 & 31u;
+            uint32_t full = (1u << n) - 1u;
+            wbits = smask[wi] >> sh;
+            if (sh + (unsigned)n > 32u) wbits |= smask[wi + 1] << (32u - sh);
+            wbits &= full;
+            if (wbits == full) {
+                x += n;
+                continue;
+            }
+        }
+        if (pad && (x < 8 || x >= 248)) {
+            /* Side columns and the 8-pixel seams: room map tiles, since the
+             * 256-wide tilemap wraps there. */
+            int tcol = ((int)x + (int)(hs & 0x3FF)) >> 3, kk = ext ? tcol - ext->tc0 : -1;
+            if (ext && kk >= 0 && kk < PPU_WS_COLS && ((ext->have >> kk) & 1)) {
+                unsigned row_idx = (sy >> 3) & 31;
+                if ((ext->clear[kk] >> row_idx) & 1) {   /* outside the room */
+                    x += n;
+                    continue;
                 }
+                e = ext->e[kk][row_idx];
+            } else if ((x < 0 || x >= 256) && !p->ws_ext[bg].wrap) {
+                x += n;                     /* nothing known: leave it empty */
+                continue;
             } else {
-                unsigned pbase = (bpp == 2) ? pal_base + ppp * 4 : (bpp == 4) ? ppp * 16 : 0;
-                const uint16_t *pal = p->cgram + pbase;
-                if (ms && !ss && !ms->mask) {
-                    /* Main screen only, no window: the common case. */
+                unsigned tx = bx >> tsh;
+                e = p->vram[(map_row_base + ((tx & 31u) | ((tx & sc_x_mask) << 5))) & 0x7FFFu];
+            }
+        } else {
+            unsigned tx = bx >> tsh;
+            e = p->vram[(map_row_base + ((tx & 31u) | ((tx & sc_x_mask) << 5))) & 0x7FFFu];
+        }
+        {
+            unsigned ty_in = (e & 0x8000u) ? ty1 : ty0;
+            unsigned hflip = (e >> 14) & 1u;
+            unsigned sub = ((bx & tmask) >> 3) ^ (hflip & (unsigned)tile16);
+            unsigned c = ((e & 0x3FFu) + sub + ((ty_in >> 3) << 4)) & 0x3FFu;
+            unsigned t = (chr_tbase + c) & t_idx_mask;
+            unsigned opaque;
+            if (__builtin_expect(dirty_base[t], 0)) {
+                decode_tile(p, tc_base + (t << 6), tm_base + (t << 3), t << t_word_shift, bpp);
+                dirty_base[t] = 0;
+            }
+            opaque = tm_base[(t << 3) | (ty_in & 7u)];
+            if (opaque) {
+                unsigned prv = (e & 0x2000u) ? 2u : 1u;
+                unsigned ppp = (e >> 10) & 7u;
+                const uint8_t *row = tc_base + (t << 6) + ((ty_in & 7u) << 3);
+                if (main_only && !wbits) {
+                    const unsigned zm = ms->zt[prv];
+                    const uint8_t zm_u8 = (uint8_t)zm;
+                    const uint16_t *pal = p->cgram + pal_base + ((ppp << pal_shift) & pal_mask);
                     uint8_t *zb = ms->z + x, *lb = ms->l + x;
                     uint16_t *cb = ms->c + x;
-                    for (k = 0; k < n; k++, rp += step) {
-                        unsigned idx = *rp;
-                        if (idx && zm > zb[k]) {
-                            zb[k] = (uint8_t)zm;
-                            cb[k] = pal[idx];
-                            lb[k] = (uint8_t)bg;
+                    if (zm > z_max) {
+                        /* Every non-zero pixel wins unconditionally over prior layers. */
+                        if (n == 8 && opaque == 0xFFu) {
+                            uint32_t zm4 = (uint32_t)zm_u8 * 0x01010101u;
+                            memcpy(zb, &zm4, 4);
+                            memcpy(zb + 4, &zm4, 4);
+                            memcpy(lb, &bg4, 4);
+                            memcpy(lb + 4, &bg4, 4);
+                            if (!hflip) {
+                                cb[0] = pal[row[0]]; cb[1] = pal[row[1]];
+                                cb[2] = pal[row[2]]; cb[3] = pal[row[3]];
+                                cb[4] = pal[row[4]]; cb[5] = pal[row[5]];
+                                cb[6] = pal[row[6]]; cb[7] = pal[row[7]];
+                            } else {
+                                cb[0] = pal[row[7]]; cb[1] = pal[row[6]];
+                                cb[2] = pal[row[5]]; cb[3] = pal[row[4]];
+                                cb[4] = pal[row[3]]; cb[5] = pal[row[2]];
+                                cb[6] = pal[row[1]]; cb[7] = pal[row[0]];
+                            }
+                        } else if (n == 8) {
+#define PUT_CLEAN(k, idx_e) do { \
+    unsigned idx_ = (idx_e); \
+    if (idx_) { zb[k] = zm_u8; cb[k] = pal[idx_]; lb[k] = bg_u8; } \
+} while (0)
+                            if (!hflip) {
+                                PUT_CLEAN(0, row[0]); PUT_CLEAN(1, row[1]);
+                                PUT_CLEAN(2, row[2]); PUT_CLEAN(3, row[3]);
+                                PUT_CLEAN(4, row[4]); PUT_CLEAN(5, row[5]);
+                                PUT_CLEAN(6, row[6]); PUT_CLEAN(7, row[7]);
+                            } else {
+                                PUT_CLEAN(0, row[7]); PUT_CLEAN(1, row[6]);
+                                PUT_CLEAN(2, row[5]); PUT_CLEAN(3, row[4]);
+                                PUT_CLEAN(4, row[3]); PUT_CLEAN(5, row[2]);
+                                PUT_CLEAN(6, row[1]); PUT_CLEAN(7, row[0]);
+                            }
+#undef PUT_CLEAN
+                        } else {
+                            const uint8_t *rp = hflip ? row + 7 - off : row + off;
+                            const int step = hflip ? -1 : 1;
+                            for (k = 0; k < n; k++, rp += step) {
+                                unsigned idx = *rp;
+                                if (idx) {
+                                    zb[k] = zm_u8;
+                                    cb[k] = pal[idx];
+                                    lb[k] = bg_u8;
+                                }
+                            }
+                        }
+                    } else if (n == 8 && opaque == 0xFFu) {
+#define PUT_OPAQUE(k, idx_e) do { \
+    if (zm > zb[k]) { zb[k] = zm_u8; cb[k] = pal[idx_e]; lb[k] = bg_u8; } \
+} while (0)
+                        if (!hflip) {
+                            PUT_OPAQUE(0, row[0]); PUT_OPAQUE(1, row[1]);
+                            PUT_OPAQUE(2, row[2]); PUT_OPAQUE(3, row[3]);
+                            PUT_OPAQUE(4, row[4]); PUT_OPAQUE(5, row[5]);
+                            PUT_OPAQUE(6, row[6]); PUT_OPAQUE(7, row[7]);
+                        } else {
+                            PUT_OPAQUE(0, row[7]); PUT_OPAQUE(1, row[6]);
+                            PUT_OPAQUE(2, row[5]); PUT_OPAQUE(3, row[4]);
+                            PUT_OPAQUE(4, row[3]); PUT_OPAQUE(5, row[2]);
+                            PUT_OPAQUE(6, row[1]); PUT_OPAQUE(7, row[0]);
+                        }
+#undef PUT_OPAQUE
+                    } else if (n == 8) {
+#define PUT_ZTEST(k, idx_e) do { \
+    unsigned idx_ = (idx_e); \
+    if (idx_ && zm > zb[k]) { zb[k] = zm_u8; cb[k] = pal[idx_]; lb[k] = bg_u8; } \
+} while (0)
+                        if (!hflip) {
+                            PUT_ZTEST(0, row[0]); PUT_ZTEST(1, row[1]);
+                            PUT_ZTEST(2, row[2]); PUT_ZTEST(3, row[3]);
+                            PUT_ZTEST(4, row[4]); PUT_ZTEST(5, row[5]);
+                            PUT_ZTEST(6, row[6]); PUT_ZTEST(7, row[7]);
+                        } else {
+                            PUT_ZTEST(0, row[7]); PUT_ZTEST(1, row[6]);
+                            PUT_ZTEST(2, row[5]); PUT_ZTEST(3, row[4]);
+                            PUT_ZTEST(4, row[3]); PUT_ZTEST(5, row[2]);
+                            PUT_ZTEST(6, row[1]); PUT_ZTEST(7, row[0]);
+                        }
+#undef PUT_ZTEST
+                    } else {
+                        const uint8_t *rp = hflip ? row + 7 - off : row + off;
+                        const int step = hflip ? -1 : 1;
+                        for (k = 0; k < n; k++, rp += step) {
+                            unsigned idx = *rp;
+                            if (idx && zm > zb[k]) {
+                                zb[k] = zm_u8;
+                                cb[k] = pal[idx];
+                                lb[k] = bg_u8;
+                            }
+                        }
+                    }
+                } else if (sub_only && !wbits) {
+                    const unsigned zs = ss->zt[prv];
+                    const uint8_t zs_u8 = (uint8_t)zs;
+                    const uint16_t *pal = p->cgram + pal_base + ((ppp << pal_shift) & pal_mask);
+                    uint8_t *zb = ss->z + x;
+                    uint16_t *cb = ss->c + x;
+                    if (zs > z_max && n == 8 && opaque == 0xFFu) {
+                        uint32_t zs4 = (uint32_t)zs_u8 * 0x01010101u;
+                        memcpy(zb, &zs4, 4);
+                        memcpy(zb + 4, &zs4, 4);
+                        if (!hflip) {
+                            cb[0] = pal[row[0]]; cb[1] = pal[row[1]];
+                            cb[2] = pal[row[2]]; cb[3] = pal[row[3]];
+                            cb[4] = pal[row[4]]; cb[5] = pal[row[5]];
+                            cb[6] = pal[row[6]]; cb[7] = pal[row[7]];
+                        } else {
+                            cb[0] = pal[row[7]]; cb[1] = pal[row[6]];
+                            cb[2] = pal[row[5]]; cb[3] = pal[row[4]];
+                            cb[4] = pal[row[3]]; cb[5] = pal[row[2]];
+                            cb[6] = pal[row[1]]; cb[7] = pal[row[0]];
+                        }
+                    } else {
+                        const uint8_t *rp = hflip ? row + 7 - off : row + off;
+                        const int step = hflip ? -1 : 1;
+                        for (k = 0; k < n; k++, rp += step) {
+                            unsigned idx = *rp;
+                            if (idx && zs > zb[k]) {
+                                zb[k] = zs_u8;
+                                cb[k] = pal[idx];
+                            }
                         }
                     }
                 } else {
-                    for (k = 0; k < n; k++, rp += step) {
-                        unsigned idx = *rp;
-                        uint16_t col;
-                        if (!idx) continue;
-                        col = pal[idx];
-                        if (ms) put_px(ms, x + k, zm, col, (uint8_t)bg);
-                        if (ss) put_px(ss, x + k, zs, col, (uint8_t)bg);
+                    unsigned zm = ms ? ms->zt[prv] : 0, zs = ss ? ss->zt[prv] : 0;
+                    const uint8_t *rp = hflip ? row + 7 - off : row + off;
+                    const int step = hflip ? -1 : 1;
+                    if (direct) {
+                        for (k = 0; k < n; k++, rp += step) {
+                            unsigned idx = *rp;
+                            uint16_t col;
+                            if (!idx) continue;
+                            col = direct_color(idx, ppp);
+                            if (ms) put_px(ms, x + k, zm, col, bg_u8);
+                            if (ss) put_px(ss, x + k, zs, col, bg_u8);
+                        }
+                    } else {
+                        const uint16_t *pal = p->cgram + pal_base + ((ppp << pal_shift) & pal_mask);
+                        for (k = 0; k < n; k++, rp += step) {
+                            unsigned idx = *rp;
+                            uint16_t col;
+                            if (!idx) continue;
+                            col = pal[idx];
+                            if (ms) put_px(ms, x + k, zm, col, bg_u8);
+                            if (ss) put_px(ss, x + k, zs, col, bg_u8);
+                        }
                     }
                 }
             }
@@ -832,14 +1100,17 @@ static void render_m7(ppu_t *p, int bg, int y)
 {
     uint16_t *col = p->line_bg_col[bg];
     uint8_t  *pri = p->line_bg_pri[bg];
+    const uint16_t *vram = p->vram;
+    const uint16_t *cgram = p->cgram;
     const int a = sx16(p->m7a), b = sx16(p->m7b);
     const int c = sx16(p->m7c), d = sx16(p->m7d);
     const int cx = sx13(p->m7x), cy = sx13(p->m7y);
     const int hc = m7clip(sx13(p->m7hofs) - cx);
     const int vc = m7clip(sx13(p->m7vofs) - cy);
     const int rep = p->m7sel >> 6;
+    const int flip_x = p->m7sel & 1;
     const int direct = (bg == 0) && (p->cgwsel & 1);
-    int yy = y, ox, oy, x;
+    int yy = y, ox, oy, ox_cur, oy_cur, da, dc, x;
 
     /* Vertical mosaic for both BG1 and EXTBG BG2 uses BG1's enable bit. */
     if (p->mosaic & 1) yy -= mosaic_voffset(p);
@@ -847,18 +1118,21 @@ static void render_m7(ppu_t *p, int bg, int y)
 
     ox = ((a * hc) & ~63) + ((b * vc) & ~63) + ((b * yy) & ~63) + cx * 256;
     oy = ((c * hc) & ~63) + ((d * vc) & ~63) + ((d * yy) & ~63) + cy * 256;
+    ox_cur = flip_x ? ox + a * 255 : ox;
+    oy_cur = flip_x ? oy + c * 255 : oy;
+    da = flip_x ? -a : a;
+    dc = flip_x ? -c : c;
 
-    for (x = 0; x < 256; x++) {
-        int xx = (p->m7sel & 1) ? 255 - x : x;
-        int px = (ox + a * xx) >> 8;
-        int py = (oy + c * xx) >> 8;
+    for (x = 0; x < 256; x++, ox_cur += da, oy_cur += dc) {
+        int px = ox_cur >> 8;
+        int py = oy_cur >> 8;
         int oob = (px | py) & ~1023;
         unsigned tile, pix;
 
         if (rep == 3 && oob) tile = 0;
-        else tile = p->vram[(((unsigned)py >> 3) & 127) << 7 | (((unsigned)px >> 3) & 127)] & 0xFF;
+        else tile = vram[(((unsigned)py >> 3) & 127) << 7 | (((unsigned)px >> 3) & 127)] & 0xFF;
         if (rep == 2 && oob) pix = 0;
-        else pix = p->vram[(tile << 6) | (((unsigned)py & 7) << 3) | ((unsigned)px & 7)] >> 8;
+        else pix = vram[(tile << 6) | (((unsigned)py & 7) << 3) | ((unsigned)px & 7)] >> 8;
 
         if (bg == 1) {
             pri[x] = (pix & 0x80) ? 2 : 1;
@@ -870,7 +1144,7 @@ static void render_m7(ppu_t *p, int bg, int y)
             pri[x] = 0;
             continue;
         }
-        col[x] = direct ? direct_color(pix, 0) : p->cgram[pix];
+        col[x] = direct ? direct_color(pix, 0) : cgram[pix];
     }
 
     if ((p->mosaic >> bg) & 1) {
@@ -883,41 +1157,110 @@ static void render_m7(ppu_t *p, int bg, int y)
 /* Sprites                                                             */
 /* ------------------------------------------------------------------ */
 
+static void rebuild_obj_cache(ppu_t *p)
+{
+    const int size = p->obsel >> 5;
+    int i;
+    for (i = 0; i < 128; i++) {
+        unsigned hi = p->oam[0x200 + (i >> 2)] >> ((i & 3) * 2);
+        unsigned large = (hi >> 1) & 1;
+        p->obj_x[i] = (uint16_t)(p->oam[i * 4] | ((hi & 1) << 8));
+        p->obj_y[i] = p->oam[i * 4 + 1];
+        p->obj_w[i] = obj_w[size][large];
+        p->obj_h[i] = obj_h[size][large];
+    }
+    p->obj_dirty = 0;
+}
+
+static inline void draw_obj_tile8(uint16_t *ocol, uint8_t *opri, int sx, const uint8_t *row,
+                                  const uint16_t *cpal, uint8_t pv, int hflip, unsigned opaque)
+{
+    uint16_t *dc = ocol + sx;
+    uint8_t *dp = opri + sx;
+    if (opaque == 0xFFu) {
+        uint32_t pv4 = (uint32_t)pv * 0x01010101u;
+        memcpy(dp, &pv4, 4);
+        memcpy(dp + 4, &pv4, 4);
+        if (!hflip) {
+            dc[0] = cpal[row[0]]; dc[1] = cpal[row[1]];
+            dc[2] = cpal[row[2]]; dc[3] = cpal[row[3]];
+            dc[4] = cpal[row[4]]; dc[5] = cpal[row[5]];
+            dc[6] = cpal[row[6]]; dc[7] = cpal[row[7]];
+        } else {
+            dc[0] = cpal[row[7]]; dc[1] = cpal[row[6]];
+            dc[2] = cpal[row[5]]; dc[3] = cpal[row[4]];
+            dc[4] = cpal[row[3]]; dc[5] = cpal[row[2]];
+            dc[6] = cpal[row[1]]; dc[7] = cpal[row[0]];
+        }
+        return;
+    }
+#define PUT_OBJ(k, idx_e) do { \
+    unsigned idx_ = (idx_e); \
+    if (idx_) { dc[k] = cpal[idx_]; dp[k] = pv; } \
+} while (0)
+    if (!hflip) {
+        PUT_OBJ(0, row[0]); PUT_OBJ(1, row[1]);
+        PUT_OBJ(2, row[2]); PUT_OBJ(3, row[3]);
+        PUT_OBJ(4, row[4]); PUT_OBJ(5, row[5]);
+        PUT_OBJ(6, row[6]); PUT_OBJ(7, row[7]);
+    } else {
+        PUT_OBJ(0, row[7]); PUT_OBJ(1, row[6]);
+        PUT_OBJ(2, row[5]); PUT_OBJ(3, row[4]);
+        PUT_OBJ(4, row[3]); PUT_OBJ(5, row[2]);
+        PUT_OBJ(6, row[1]); PUT_OBJ(7, row[0]);
+    }
+#undef PUT_OBJ
+}
+
+static void render_obj_wide(ppu_t *p, int y, int pad);
+
 static void render_obj(ppu_t *p, int y)
 {
-    uint8_t  *opri = p->line_obj_pri;
-    uint16_t *ocol = p->line_obj_col;
+    uint8_t  *opri = p->line_obj_pri + PPU_WS_MAX;
+    uint16_t *ocol = p->line_obj_col + PPU_WS_MAX;
     const unsigned line = (unsigned)(y - 1);   /* OBJ Y=0 shows on fb row 0 */
-    const int size = p->obsel >> 5;
     const unsigned name_base = (p->obsel & 7u) << 13;
     const unsigned ns_off = (((p->obsel >> 3) & 3u) + 1) << 12;
     uint8_t list[32];
     int count = 0, items = 0, tiles = 0, i, k;
+    int min_x = 256, max_x = 0;
 
-    memset(opri, 0, 256);
-
-    if (p->obj_dirty) {
-        for (i = 0; i < 128; i++) {
-            unsigned hi = p->oam[0x200 + (i >> 2)] >> ((i & 3) * 2);
-            unsigned large = (hi >> 1) & 1;
-            p->obj_x[i] = (uint16_t)(p->oam[i * 4] | ((hi & 1) << 8));
-            p->obj_w[i] = obj_w[size][large];
-            p->obj_h[i] = obj_h[size][large];
-        }
-        p->obj_dirty = 0;
+    if (p->ws_pad > 0) {
+        render_obj_wide(p, y, p->ws_pad);
+        return;
     }
+    if (p->obj_x0 < p->obj_x1)
+        memset(opri + p->obj_x0, 0, (size_t)(p->obj_x1 - p->obj_x0));
+
+    if (p->obj_dirty) rebuild_obj_cache(p);
 
     /* Range evaluation: first 32 in-range sprites from oam_first. */
-    for (i = 0; i < 128; i++) {
-        unsigned n = (p->oam_first + (unsigned)i) & 127;
-        unsigned x = p->obj_x[n], w = p->obj_w[n];
-        if (((line - p->oam[n * 4 + 1]) & 0xFF) >= p->obj_h[n]) continue;
-        if (x > 256 && x + w - 1 < 512) continue;
-        if (++items > 32) {
-            p->range_over = 1;
-            break;
+    if (p->oam_first == 0) {
+        for (i = 0; i < 128; i++) {
+            unsigned x, w;
+            if (((line - p->obj_y[i]) & 0xFFu) >= p->obj_h[i]) continue;
+            x = p->obj_x[i]; w = p->obj_w[i];
+            if (x > 256 && x + w - 1 < 512) continue;
+            if (++items > 32) {
+                p->range_over = 1;
+                break;
+            }
+            list[count++] = (uint8_t)i;
         }
-        list[count++] = (uint8_t)n;
+    } else {
+        const unsigned first = p->oam_first;
+        for (i = 0; i < 128; i++) {
+            unsigned n = (first + (unsigned)i) & 127u;
+            unsigned x, w;
+            if (((line - p->obj_y[n]) & 0xFFu) >= p->obj_h[n]) continue;
+            x = p->obj_x[n]; w = p->obj_w[n];
+            if (x > 256 && x + w - 1 < 512) continue;
+            if (++items > 32) {
+                p->range_over = 1;
+                break;
+            }
+            list[count++] = (uint8_t)n;
+        }
     }
 
     /* Tile fetch runs last-to-first; drawing in that order lets lower OAM
@@ -926,17 +1269,15 @@ static void render_obj(ppu_t *p, int y)
     for (k = count - 1; k >= 0; k--) {
         unsigned n = list[k];
         const uint8_t *e = p->oam + n * 4;
-        unsigned hi = p->oam[0x200 + (n >> 2)] >> ((n & 3) * 2);
-        unsigned x = e[0] | ((hi & 1) << 8);
-        unsigned large = (hi >> 1) & 1;
-        unsigned w = obj_w[size][large], h = obj_h[size][large];
+        unsigned x = p->obj_x[n];
+        unsigned w = p->obj_w[n], h = p->obj_h[n];
         unsigned attr = e[3];
-        unsigned yr = (line - e[1]) & 0xFF;
+        unsigned yr = (line - p->obj_y[n]) & 0xFFu;
         unsigned tw = w >> 3, t;
         unsigned base = name_base + ((attr & 1) ? ns_off : 0);
         unsigned chrx = e[2] & 15u;
         unsigned chry;
-        unsigned pal = 128 + ((attr >> 1) & 7) * 16;
+        const uint16_t *cpal = p->cgram + 128 + ((attr >> 1) & 7) * 16;
         uint8_t pv = (uint8_t)(((attr >> 4) & 3) + 1);
         int hflip = (attr & 0x40) != 0;
 
@@ -951,26 +1292,138 @@ static void render_obj(ppu_t *p, int y)
 
         for (t = 0; t < tw; t++) {
             unsigned sx = (x + t * 8) & 511;
-            unsigned mx, addr, px;
-            const uint8_t *row;
+            unsigned mx, addr, px, opaque;
+            const uint8_t *row, *rmask;
             if (x != 256 && sx >= 256 && sx + 7 < 512) continue;
             if (tiles++ >= 34) {
                 p->time_over = 1;
                 break;
             }
+            if (sx >= 256 && sx + 7 < 512) continue;
             mx = hflip ? tw - 1 - t : t;
             addr = (base + ((chry + ((chrx + mx) & 15)) << 4)) & 0xFFF0;
-            row = tile_at(p, addr, 4) + (yr & 7) * 8;
-            for (px = 0; px < 8; px++) {
-                unsigned X = (sx + px) & 511, idx;
-                if (X >= 256) continue;
-                idx = row[hflip ? 7 - px : px];
-                if (idx) {
-                    ocol[X] = p->cgram[pal + idx];
-                    opri[X] = pv;
+            row = tile_at_m(p, addr, 4, &rmask) + (yr & 7) * 8;
+            opaque = rmask[yr & 7];
+            if (!opaque) continue;
+            if (sx <= 248) {
+                if ((int)sx < min_x) min_x = (int)sx;
+                if ((int)sx + 8 > max_x) max_x = (int)sx + 8;
+                draw_obj_tile8(ocol, opri, (int)sx, row, cpal, pv, hflip, opaque);
+            } else {
+                for (px = 0; px < 8; px++) {
+                    unsigned X = (sx + px) & 511, idx;
+                    if (X >= 256) continue;
+                    idx = row[hflip ? 7 - px : px];
+                    if (idx) {
+                        ocol[X] = cpal[idx];
+                        opri[X] = pv;
+                        if ((int)X < min_x) min_x = (int)X;
+                        if ((int)X + 1 > max_x) max_x = (int)X + 1;
+                    }
                 }
             }
         }
+    }
+    if (min_x < max_x) {
+        p->obj_x0 = (int16_t)min_x;
+        p->obj_x1 = (int16_t)max_x;
+    } else {
+        p->obj_x0 = p->obj_x1 = 0;
+    }
+}
+
+
+/* Widescreen sprites. OBJ X is 9 bits (0-511) and the SNES shows x >= 256
+ * as off the left edge (x - 512); with side columns, x < 256 + pad is on
+ * the right instead. The per-line limits are doubled (64 sprites, 68
+ * tiles) since the wider line holds more; nothing the CPU sees depends on
+ * this PPU's flags. */
+static void render_obj_wide(ppu_t *p, int y, int pad)
+{
+    uint8_t  *opri = p->line_obj_pri + PPU_WS_MAX;
+    uint16_t *ocol = p->line_obj_col + PPU_WS_MAX;
+    const unsigned line = (unsigned)(y - 1);
+    const unsigned name_base = (p->obsel & 7u) << 13;
+    const unsigned ns_off = (((p->obsel >> 3) & 3u) + 1) << 12;
+    const int xmin = -pad, xmax = 256 + pad;   /* [xmin, xmax) */
+    uint8_t list[64];
+    int count = 0, tiles = 0, i, k;
+    int min_x = xmax, max_x = xmin;
+
+    if (p->obj_x0 < p->obj_x1)
+        memset(opri + p->obj_x0, 0, (size_t)(p->obj_x1 - p->obj_x0));
+
+    if (p->obj_dirty) rebuild_obj_cache(p);
+
+    for (i = 0; i < 128 && count < 64; i++) {
+        unsigned n = (p->oam_first + (unsigned)i) & 127;
+        int x0;
+        if (((line - p->obj_y[n]) & 0xFFu) >= p->obj_h[n]) continue;
+        x0 = p->obj_x[n] < (unsigned)xmax ? (int)p->obj_x[n] : (int)p->obj_x[n] - 512;
+        if (x0 + (int)p->obj_w[n] <= xmin || x0 >= xmax) continue;
+        list[count++] = (uint8_t)n;
+    }
+
+    for (k = count - 1; k >= 0; k--) {
+        unsigned n = list[k];
+        const uint8_t *e = p->oam + n * 4;
+        int x0 = p->obj_x[n] < (unsigned)xmax ? (int)p->obj_x[n] : (int)p->obj_x[n] - 512;
+        unsigned w = p->obj_w[n], h = p->obj_h[n];
+        unsigned attr = e[3];
+        unsigned yr = (line - p->obj_y[n]) & 0xFFu;
+        unsigned tw = w >> 3, t;
+        unsigned base = name_base + ((attr & 1) ? ns_off : 0);
+        unsigned chrx = e[2] & 15u;
+        unsigned chry;
+        const uint16_t *cpal = p->cgram + 128 + ((attr >> 1) & 7) * 16;
+        uint8_t pv = (uint8_t)(((attr >> 4) & 3) + 1);
+        int hflip = (attr & 0x40) != 0;
+
+        if (((attr >> 1) & 7) >= 4) pv |= 0x80;
+        if (attr & 0x80) {
+            if (w == h) yr = h - 1 - yr;
+            else if (yr < w) yr = w - 1 - yr;
+            else yr = w + (w - 1) - (yr - w);
+        }
+        yr &= 255;
+        chry = ((((unsigned)e[2] >> 4) + (yr >> 3)) & 15) << 4;
+
+        for (t = 0; t < tw; t++) {
+            int sx = x0 + (int)t * 8, px;
+            unsigned mx, addr, opaque;
+            const uint8_t *row, *rmask;
+            if (sx + 8 <= xmin || sx >= xmax) continue;
+            if (tiles++ >= 68) break;
+            mx = hflip ? tw - 1 - t : t;
+            addr = (base + ((chry + ((chrx + mx) & 15)) << 4)) & 0xFFF0;
+            row = tile_at_m(p, addr, 4, &rmask) + (yr & 7) * 8;
+            opaque = rmask[yr & 7];
+            if (!opaque) continue;
+            if (sx >= xmin && sx + 8 <= xmax) {
+                if (sx < min_x) min_x = sx;
+                if (sx + 8 > max_x) max_x = sx + 8;
+                draw_obj_tile8(ocol, opri, sx, row, cpal, pv, hflip, opaque);
+            } else {
+                for (px = 0; px < 8; px++) {
+                    int X = sx + px;
+                    unsigned idx;
+                    if (X < xmin || X >= xmax) continue;
+                    idx = row[hflip ? 7 - px : px];
+                    if (idx) {
+                        ocol[X] = cpal[idx];
+                        opri[X] = pv;
+                        if (X < min_x) min_x = X;
+                        if (X + 1 > max_x) max_x = X + 1;
+                    }
+                }
+            }
+        }
+    }
+    if (min_x < max_x) {
+        p->obj_x0 = (int16_t)min_x;
+        p->obj_x1 = (int16_t)max_x;
+    } else {
+        p->obj_x0 = p->obj_x1 = 0;
     }
 }
 
@@ -978,11 +1431,86 @@ static void render_obj(ppu_t *p, int y)
 /* Windows                                                             */
 /* ------------------------------------------------------------------ */
 
+static void fill_bits(uint32_t *m, int nwords, int b0, int b1)
+{
+    int w0, w1, i;
+    memset(m, 0, (size_t)nwords * sizeof *m);
+    if (b0 > b1) return;
+    w0 = b0 >> 5;
+    w1 = b1 >> 5;
+    if (w0 == w1) {
+        m[w0] = (~0u << (b0 & 31)) & (~0u >> (31 - (b1 & 31)));
+        return;
+    }
+    m[w0] = ~0u << (b0 & 31);
+    for (i = w0 + 1; i < w1; i++) m[i] = ~0u;
+    m[w1] = ~0u >> (31 - (b1 & 31));
+}
+
 static void window_range(uint32_t m[8], unsigned lo, unsigned hi)
 {
-    unsigned x;
-    memset(m, 0, 8 * sizeof *m);
-    for (x = lo; x <= hi && x < 256; x++) m[x >> 5] |= 1u << (x & 31);
+    if (lo > hi || lo >= 256) {
+        memset(m, 0, 8 * sizeof *m);
+        return;
+    }
+    if (hi >= 256) hi = 255;
+    fill_bits(m, 8, (int)lo, (int)hi);
+}
+
+/* Widescreen window masks over x = -PPU_WS_MAX .. 255 + PPU_WS_MAX.
+ *
+ * Games mask the outer 8 pixels to hide tilemap streaming: a window
+ * [8, 247] used *inverted* (layer hidden outside it). For that use, an edge
+ * at or inside the border counts as reaching past the screen edge, so the
+ * sides stay visible. A window used the normal way (layer hidden inside it:
+ * text boxes, menus) keeps its real edges, so the sides next to a box keep
+ * showing the field instead of being blanked. */
+#define WS_WORDS (PPU_WS_STRIDE / 32)
+static void window_range_ws(uint32_t m[WS_WORDS], unsigned lo, unsigned hi, int extend)
+{
+    int xlo, xhi;
+    if (lo > hi) {
+        memset(m, 0, WS_WORDS * sizeof *m);
+        return;
+    }
+    xlo = (extend && lo <= 8) ? -PPU_WS_MAX : (int)lo;
+    xhi = (extend && hi >= 247) ? 255 + PPU_WS_MAX : (int)hi;
+    fill_bits(m, WS_WORDS, xlo + PPU_WS_MAX, xhi + PPU_WS_MAX);
+}
+
+static void compute_windows_ws(ppu_t *p, const unsigned *sel, const unsigned *logic)
+{
+    uint32_t w1[2][WS_WORDS], w2[2][WS_WORDS];   /* [extended?] */
+    unsigned any = 0;
+    int l, i;
+    window_range_ws(w1[0], p->wh[0], p->wh[1], 0);
+    window_range_ws(w1[1], p->wh[0], p->wh[1], 1);
+    window_range_ws(w2[0], p->wh[2], p->wh[3], 0);
+    window_range_ws(w2[1], p->wh[2], p->wh[3], 1);
+    for (l = 0; l < 6; l++) {
+        unsigned s = sel[l];
+        uint32_t ia = (s & 1) ? ~0u : 0, ib = (s & 4) ? ~0u : 0, acc = 0;
+        const uint32_t *a = w1[(s & 1) != 0], *b = w2[(s & 4) != 0];
+        if (!(s & 0x0A)) {
+            memset(p->win_mask_ws[l], 0, sizeof p->win_mask_ws[l]);
+            continue;
+        }
+        for (i = 0; i < WS_WORDS; i++) {
+            uint32_t va = a[i] ^ ia, vb = b[i] ^ ib, r;
+            if (!(s & 2)) r = vb;
+            else if (!(s & 8)) r = va;
+            else switch (logic[l]) {
+                case 0:  r = va | vb; break;
+                case 1:  r = va & vb; break;
+                case 2:  r = va ^ vb; break;
+                default: r = ~(va ^ vb); break;
+            }
+            p->win_mask_ws[l][i] = r;
+            acc |= r;
+        }
+        if (acc) any |= 1u << l;
+    }
+    p->win_any_ws = (uint8_t)any;
 }
 
 /* Rebuilds the per-layer window bitmasks (only when a window register
@@ -1004,12 +1532,11 @@ static void compute_windows(ppu_t *p)
 
     for (l = 0; l < 6; l++) {
         unsigned s = sel[l];
-        uint32_t ia = (s & 1) ? ~0u : 0, ib = (s & 4) ? ~0u : 0;
+        uint32_t ia = (s & 1) ? ~0u : 0, ib = (s & 4) ? ~0u : 0, acc = 0;
         if (!(s & 0x0A)) {
             memset(p->win_mask[l], 0, sizeof p->win_mask[l]);
             continue;
         }
-        any |= 1u << l;
         for (i = 0; i < 8; i++) {
             uint32_t va = w1[i] ^ ia, vb = w2[i] ^ ib, r;
             if (!(s & 2)) r = vb;
@@ -1021,10 +1548,13 @@ static void compute_windows(ppu_t *p)
                 default: r = ~(va ^ vb); break;
             }
             p->win_mask[l][i] = r;
+            acc |= r;
         }
+        if (acc) any |= 1u << l;
     }
     p->win_any = (uint8_t)any;
     p->win_dirty = 0;
+    if (p->ws_pad > 0) compute_windows_ws(p, sel, logic);
 }
 
 /* Per-pixel layer bits for the hi-res compose path. */
@@ -1051,33 +1581,76 @@ static void pass_layer(uint8_t *zb, uint16_t *cb, uint8_t *lb, uint8_t lid,
 {
     int x;
     if (!mask) {
+        if (lb) {
+            for (x = 0; x < 256; x++) {
+                unsigned zz = zt[pri[x]];
+                if (zz > zb[x]) { zb[x] = (uint8_t)zz; cb[x] = col[x]; lb[x] = lid; }
+            }
+        } else {
+            for (x = 0; x < 256; x++) {
+                unsigned zz = zt[pri[x]];
+                if (zz > zb[x]) { zb[x] = (uint8_t)zz; cb[x] = col[x]; }
+            }
+        }
+    } else if (lb) {
         for (x = 0; x < 256; x++) {
             unsigned zz = zt[pri[x]];
-            if (zz > zb[x]) { zb[x] = (uint8_t)zz; cb[x] = col[x]; if (lb) lb[x] = lid; }
+            if (zz > zb[x] && !win_bit(mask, x)) {
+                zb[x] = (uint8_t)zz; cb[x] = col[x]; lb[x] = lid;
+            }
         }
     } else {
         for (x = 0; x < 256; x++) {
             unsigned zz = zt[pri[x]];
             if (zz > zb[x] && !win_bit(mask, x)) {
-                zb[x] = (uint8_t)zz; cb[x] = col[x]; if (lb) lb[x] = lid;
+                zb[x] = (uint8_t)zz; cb[x] = col[x];
             }
         }
     }
 }
 
 /* OBJ onto a screen: obj_pri carries the math-eligibility flag in bit 7. */
-static void pass_obj(uint8_t *zb, uint16_t *cb, uint8_t *lb, const uint8_t *zt,
-                     const uint8_t *opri, const uint16_t *ocol, const uint32_t *mask)
+static void pass_obj(const ppu_t *p, uint8_t *zb, uint16_t *cb, uint8_t *lb, const uint8_t *zt,
+                     const uint8_t *opri, const uint16_t *ocol, const uint32_t *mask, int pad,
+                     int moff)
 {
+    int x0 = p->obj_x0 > -pad ? p->obj_x0 : -pad;
+    int x1 = p->obj_x1 < 256 + pad ? p->obj_x1 : 256 + pad;
     int x;
-    for (x = 0; x < 256; x++) {
-        unsigned op = opri[x], zz;
-        if (!op) continue;
-        zz = zt[op & 7];
-        if (zz > zb[x] && !(mask && win_bit(mask, x))) {
-            zb[x] = (uint8_t)zz;
-            cb[x] = ocol[x];
-            if (lb) lb[x] = (op & 0x80) ? L_OBJ : L_OBJ_NOMATH;
+    if (x0 >= x1) return;
+    if (!mask) {
+        if (lb) {
+            for (x = x0; x < x1; x++) {
+                unsigned op = opri[x], zz;
+                if (!op) continue;
+                zz = zt[op & 7];
+                if (zz > zb[x]) {
+                    zb[x] = (uint8_t)zz;
+                    cb[x] = ocol[x];
+                    lb[x] = (op & 0x80) ? L_OBJ : L_OBJ_NOMATH;
+                }
+            }
+        } else {
+            for (x = x0; x < x1; x++) {
+                unsigned op = opri[x], zz;
+                if (!op) continue;
+                zz = zt[op & 7];
+                if (zz > zb[x]) {
+                    zb[x] = (uint8_t)zz;
+                    cb[x] = ocol[x];
+                }
+            }
+        }
+    } else {
+        for (x = x0; x < x1; x++) {
+            unsigned op = opri[x], zz;
+            if (!op) continue;
+            zz = zt[op & 7];
+            if (zz > zb[x] && !win_bit_ws(mask, x, moff)) {
+                zb[x] = (uint8_t)zz;
+                cb[x] = ocol[x];
+                if (lb) lb[x] = (op & 0x80) ? L_OBJ : L_OBJ_NOMATH;
+            }
         }
     }
 }
@@ -1086,29 +1659,30 @@ static void pass_obj(uint8_t *zb, uint16_t *cb, uint8_t *lb, const uint8_t *zt,
 /* Line render + compose                                               */
 /* ------------------------------------------------------------------ */
 
-void ppu_render_line(ppu_t *p, int y)
+/* Renders line y into out[0..255], or out[-pad .. 255 + pad] when pad > 0
+ * and the line can be drawn wide. Returns the side width actually drawn
+ * (0 for lines that only exist at 256: hi-res, mode 7, offset-per-tile,
+ * mosaic). */
+static int render_line_core(ppu_t *p, int y, uint16_t *out, int pad)
 {
-    uint16_t *out;
     int mode, hires, pseudo, need_sub, cfg, x, bg;
-    unsigned present, tm, ts, used;
+    unsigned present, tm, ts, used, bright;
     const uint8_t (*z)[5];
-    const uint8_t *lut;
+    const uint16_t *lut_rg, *lut_b;
     uint16_t backdrop, fixed;
     unsigned math_layers, clip_sel, math_sel, tmw, tsw;
     int sub_mode, half_reg, use_sub;
 
-    if (y < 1 || y > 239) return;
     mosaic_step(p, y);
-    out = p->fb + (y - 1) * 256;
 
     if (p->inidisp & 0x80) {          /* forced blank: no OBJ evaluation */
-        memset(out, 0, 256 * sizeof *out);
-        return;
+        memset(out - pad, 0, (size_t)(256 + 2 * pad) * sizeof *out);
+        return pad;
     }
     render_obj(p, y);                 /* always, for $213E flags */
     if ((p->inidisp & 0x0F) == 0) {
-        memset(out, 0, 256 * sizeof *out);
-        return;
+        memset(out - pad, 0, (size_t)(256 + 2 * pad) * sizeof *out);
+        return pad;
     }
 
     mode = p->bgmode & 7;
@@ -1133,6 +1707,9 @@ void ppu_render_line(ppu_t *p, int y)
     tm = p->tm & present;
     ts = need_sub ? (p->ts & present) : 0;
     used = tm | ts;
+    if (pad && (hires || pseudo || mode == 7 || mode == 2 || mode == 4 || mode == 6 ||
+                (p->mosaic & used & 0x0F)))
+        pad = 0;
 
     if (hires || pseudo) {
         if (mode == 7) {
@@ -1148,7 +1725,9 @@ void ppu_render_line(ppu_t *p, int y)
     if (p->win_dirty) compute_windows(p);
 
     z = (const uint8_t (*)[5])p->ztab[cfg];
-    lut = p->bright_lut[p->inidisp & 0x0F];
+    bright = p->inidisp & 0x0Fu;
+    lut_rg = s_bright_rg[bright];
+    lut_b = s_bright_b[bright];
     backdrop = p->cgram[0];
     fixed = p->fixed_color;
     math_layers = p->cgadsub & 0x3F;
@@ -1161,69 +1740,135 @@ void ppu_render_line(ppu_t *p, int y)
     tsw = p->tsw;
 
     if (!hires && !pseudo) {
-        uint8_t mz[256], ml[256], sz[256];
-        uint16_t mc[256], sc[256];
-        const int bright = p->inidisp & 0x0F;
+        /* Line buffers indexed x + PPU_WS_MAX so x may run from -pad. */
+        uint8_t mzb[PPU_WS_STRIDE], mlb[PPU_WS_STRIDE], szb[PPU_WS_STRIDE];
+        uint16_t mcb[PPU_WS_STRIDE], scb[PPU_WS_STRIDE];
+        uint8_t *mz = mzb + PPU_WS_MAX, *ml = mlb + PPU_WS_MAX, *sz = szb + PPU_WS_MAX;
+        uint16_t *mc = mcb + PPU_WS_MAX, *sc = scb + PPU_WS_MAX;
+        const int x0 = -pad, x1 = 256 + pad;
+        const size_t span = (size_t)(x1 - x0);
         const int do_math = math_layers != 0 && math_sel != 3;
         const int sub_used = do_math && use_sub;
-        const uint32_t *cmask = (p->win_any & 0x20) ? p->win_mask[5] : NULL;
+        /* Wide lines use the widened window masks (bit x + PPU_WS_MAX). */
+        const int moff = pad ? PPU_WS_MAX : 0;
+        const unsigned wany = pad ? p->win_any_ws : p->win_any;
+#define WMASK(l) (pad ? p->win_mask_ws[l] : p->win_mask[l])
+        const uint32_t *cmask = (wany & 0x20) ? WMASK(5) : NULL;
 
         scr_t msc, ssc;
         const int opt = (mode == 2 || mode == 4 || mode == 6);
+        unsigned mz_max = 0, sz_max = 0;
 
-        memset(mz, 0, sizeof mz);
-        memset(ml, L_BACK, sizeof ml);
-        for (x = 0; x < 256; x++) mc[x] = backdrop;
-        if (sub_used) memset(sz, 0, sizeof sz);
+        memset(mz + x0, 0, span);
+        memset(ml + x0, L_BACK, span);
+        {
+            uint32_t bd2 = (uint32_t)backdrop | ((uint32_t)backdrop << 16);
+            for (x = x0; x + 1 < x1; x += 2) memcpy(mc + x, &bd2, 4);
+            if (x < x1) mc[x] = backdrop;
+        }
+        if (sub_used) memset(sz + x0, 0, span);
         msc.z = mz; msc.c = mc; msc.l = ml;
         ssc.z = sz; ssc.c = sc; ssc.l = NULL;
 
         for (bg = 0; bg < 4; bg++) {
             const int on_main = (tm >> bg) & 1;
             const int on_sub = sub_used && ((ts >> bg) & 1);
-            const uint32_t *mmask = ((tmw & p->win_any) >> bg) & 1 ? p->win_mask[bg] : NULL;
-            const uint32_t *smask = ((tsw & p->win_any) >> bg) & 1 ? p->win_mask[bg] : NULL;
+            const uint32_t *mmask = ((tmw & wany) >> bg) & 1 ? WMASK(bg) : NULL;
+            const uint32_t *smask = ((tsw & wany) >> bg) & 1 ? WMASK(bg) : NULL;
             if (!on_main && !on_sub) continue;
             if (mode != 7 && !mode_bpp[mode][bg]) continue;
             if (mode == 7 && bg > 1) continue;
-            msc.zt = z[bg]; msc.mask = mmask;
-            ssc.zt = z[bg]; ssc.mask = smask;
+            msc.zt = z[bg]; msc.mask = mmask; msc.moff = moff;
+            ssc.zt = z[bg]; ssc.mask = smask; ssc.moff = moff;
             if (mode != 7 && !opt && !((p->mosaic >> bg) & 1)) {
                 draw_bg_direct(p, bg, mode_bpp[mode][bg], y, mode,
-                               on_main ? &msc : NULL, on_sub ? &ssc : NULL);
+                               on_main ? &msc : NULL, on_sub ? &ssc : NULL, pad,
+                               on_main ? mz_max : sz_max);
+                if (on_main) {
+                    if (z[bg][1] > mz_max) mz_max = z[bg][1];
+                    if (z[bg][2] > mz_max) mz_max = z[bg][2];
+                }
+                if (on_sub) {
+                    if (z[bg][1] > sz_max) sz_max = z[bg][1];
+                    if (z[bg][2] > sz_max) sz_max = z[bg][2];
+                }
                 continue;
             }
             if (mode == 7) render_m7(p, bg, y);
             else render_bg(p, bg, mode_bpp[mode][bg], y, 0, mode);
-            if (on_main)
+            if (on_main) {
                 pass_layer(mz, mc, ml, (uint8_t)bg, z[bg], p->line_bg_pri[bg], p->line_bg_col[bg], mmask);
-            if (on_sub)
+                if (z[bg][1] > mz_max) mz_max = z[bg][1];
+                if (z[bg][2] > mz_max) mz_max = z[bg][2];
+            }
+            if (on_sub) {
                 pass_layer(sz, sc, NULL, 0, z[bg], p->line_bg_pri[bg], p->line_bg_col[bg], smask);
+                if (z[bg][1] > sz_max) sz_max = z[bg][1];
+                if (z[bg][2] > sz_max) sz_max = z[bg][2];
+            }
         }
         if (tm & 0x10)
-            pass_obj(mz, mc, ml, z[4], p->line_obj_pri, p->line_obj_col,
-                     (tmw & p->win_any & 0x10) ? p->win_mask[4] : NULL);
+            pass_obj(p, mz, mc, ml, z[4], p->line_obj_pri + PPU_WS_MAX, p->line_obj_col + PPU_WS_MAX,
+                     (tmw & wany & 0x10) ? WMASK(4) : NULL, pad, moff);
 
         if (sub_used) {
             if (ts & 0x10)
-                pass_obj(sz, sc, NULL, z[4], p->line_obj_pri, p->line_obj_col,
-                         (tsw & p->win_any & 0x10) ? p->win_mask[4] : NULL);
+                pass_obj(p, sz, sc, NULL, z[4], p->line_obj_pri + PPU_WS_MAX, p->line_obj_col + PPU_WS_MAX,
+                         (tsw & wany & 0x10) ? WMASK(4) : NULL, pad, moff);
         }
 
         if (!do_math && clip_sel == 0) {
             if (bright == 15) {
-                memcpy(out, mc, sizeof mc);
+                memcpy(out + x0, mc + x0, span * sizeof *out);
             } else {
-                for (x = 0; x < 256; x++) {
-                    unsigned c = mc[x];
-                    out[x] = (uint16_t)(lut[c & 31] | (lut[(c >> 5) & 31] << 5) |
-                                        (lut[(c >> 10) & 31] << 10));
+                for (x = x0; x < x1; x++)
+                    out[x] = apply_bright(mc[x], lut_rg, lut_b);
+            }
+            return pad;
+        }
+        if (clip_sel == 0 && math_sel == 0) {
+            /* Global color math, no color-window checks per pixel. */
+            if (bright == 15) {
+                if (!use_sub) {
+                    for (x = x0; x < x1; x++) {
+                        uint16_t c = mc[x];
+                        if ((math_layers >> ml[x]) & 1)
+                            c = color_blend(c, fixed, sub_mode, half_reg);
+                        out[x] = c;
+                    }
+                } else {
+                    for (x = x0; x < x1; x++) {
+                        uint16_t c = mc[x];
+                        if ((math_layers >> ml[x]) & 1) {
+                            if (sz[x]) c = color_blend(c, sc[x], sub_mode, half_reg);
+                            else if (fixed) c = color_blend(c, fixed, sub_mode, 0);
+                            else c &= 0x7FFFu;
+                        }
+                        out[x] = c;
+                    }
+                }
+            } else if (!use_sub) {
+                for (x = x0; x < x1; x++) {
+                    uint16_t c = mc[x];
+                    if ((math_layers >> ml[x]) & 1)
+                        c = color_blend(c, fixed, sub_mode, half_reg);
+                    out[x] = apply_bright(c, lut_rg, lut_b);
+                }
+            } else {
+                for (x = x0; x < x1; x++) {
+                    uint16_t c = mc[x];
+                    if ((math_layers >> ml[x]) & 1) {
+                        if (sz[x]) c = color_blend(c, sc[x], sub_mode, half_reg);
+                        else if (fixed) c = color_blend(c, fixed, sub_mode, 0);
+                        else c &= 0x7FFFu;
+                    }
+                    out[x] = apply_bright(c, lut_rg, lut_b);
                 }
             }
-            return;
+            return pad;
         }
-        for (x = 0; x < 256; x++) {
-            unsigned cw = cmask ? (unsigned)win_bit(cmask, x) : 0, visible, mathok;
+        for (x = x0; x < x1; x++) {
+            unsigned cw = cmask ? (unsigned)win_bit_ws(cmask, x, moff) : 0, visible, mathok;
             uint16_t c;
             visible = clip_sel == 0 ? 1 : clip_sel == 1 ? cw : clip_sel == 2 ? !cw : 0;
             mathok  = math_sel == 0 ? 1 : math_sel == 1 ? cw : math_sel == 2 ? !cw : 0;
@@ -1236,10 +1881,10 @@ void ppu_render_line(ppu_t *p, int y)
                 else                  { other = fixed; half = half_reg && visible; }
                 c = color_blend(c, other, sub_mode, half);
             }
-            out[x] = bright == 15 ? c : (uint16_t)(lut[c & 31] | (lut[(c >> 5) & 31] << 5) |
-                                                   (lut[(c >> 10) & 31] << 10));
+            out[x] = bright == 15 ? c : apply_bright(c, lut_rg, lut_b);
         }
-        return;
+        return pad;
+#undef WMASK
     }
 
     windows_to_line(p);
@@ -1257,11 +1902,11 @@ void ppu_render_line(ppu_t *p, int y)
             if (zz > mz) { mz = zz; mc = p->line_bg_col[bg][im]; ml = (unsigned)bg; }
         }
         if (me & 0x10) {
-            unsigned op = p->line_obj_pri[x];
+            unsigned op = p->line_obj_pri[x + PPU_WS_MAX];
             zz = z[4][op & 7];
             if (zz > mz) {
                 mz = zz;
-                mc = p->line_obj_col[x];
+                mc = p->line_obj_col[x + PPU_WS_MAX];
                 ml = (op & 0x80) ? L_OBJ : L_OBJ_NOMATH;
             }
         }
@@ -1276,8 +1921,8 @@ void ppu_render_line(ppu_t *p, int y)
                 if (zz > sz) { sz = zz; sc = p->line_bg_col[bg][is]; }
             }
             if (se & 0x10) {
-                zz = z[4][p->line_obj_pri[x] & 7];
-                if (zz > sz) { sz = zz; sc = p->line_obj_col[x]; }
+                zz = z[4][p->line_obj_pri[x + PPU_WS_MAX] & 7];
+                if (zz > sz) { sz = zz; sc = p->line_obj_col[x + PPU_WS_MAX]; }
             }
         }
 
@@ -1300,7 +1945,74 @@ void ppu_render_line(ppu_t *p, int y)
             uint16_t even = sz ? sc : backdrop;
             c = color_avg(even, c);
         }
-        out[x] = (uint16_t)(lut[c & 31] | (lut[(c >> 5) & 31] << 5) |
-                            (lut[(c >> 10) & 31] << 10));
+        out[x] = bright == 15 ? c : apply_bright(c, lut_rg, lut_b);
+    }
+    return 0;
+}
+
+void ppu_ws_begin(ppu_t *p, int bg, int tc0, int flags)
+{
+    ppu_ws_ext_t *e;
+    if (bg == 3) {                   /* frame flag: draw this frame wide */
+        p->ws_frame = (flags & 2) != 0;
+        p->ws_fill_bg = -1;
+        return;
+    }
+    if (bg < 0 || bg > 3) { p->ws_fill_bg = -1; return; }
+    e = &p->ws_ext[bg];
+    e->tc0 = (int16_t)tc0;
+    e->ok = (uint8_t)((flags & 2) != 0);
+    e->wrap = (uint8_t)(flags & 1);
+    e->have = 0;
+    p->ws_fill_bg = -1;
+}
+
+void ppu_ws_column(ppu_t *p, int bg, int col)
+{
+    if (bg < 0 || bg > 3 || col < 0 || col >= PPU_WS_COLS) { p->ws_fill_bg = -1; return; }
+    p->ws_fill_bg = bg;
+    p->ws_ext[bg].fill_col = (uint8_t)col;
+    p->ws_ext[bg].fill_row = 0;
+    p->ws_ext[bg].clear[col] = 0;
+    p->ws_ext[bg].have |= (uint64_t)1 << col;
+}
+
+void ppu_ws_data(ppu_t *p, uint16_t entry, int clear)
+{
+    ppu_ws_ext_t *e;
+    if (p->ws_fill_bg < 0) return;
+    e = &p->ws_ext[p->ws_fill_bg];
+    if (e->fill_row < 32) {
+        if (clear) e->clear[e->fill_col] |= 1u << e->fill_row;
+        e->e[e->fill_col][e->fill_row++] = entry;
     }
 }
+
+void ppu_skip_line(ppu_t *p, int y)
+{
+    if (y >= 1 && y <= 239) mosaic_step(p, y);
+}
+
+void ppu_render_line(ppu_t *p, int y)
+{
+    uint16_t *out, *wrow;
+    int pad;
+
+    if (y < 1 || y > 239) return;
+    out = p->fb + (y - 1) * 256;
+    if (p->ws_pad <= 0 || !p->ws_frame) {
+        render_line_core(p, y, out, 0);
+        return;
+    }
+    pad = p->ws_pad > PPU_WS_MAX ? PPU_WS_MAX : p->ws_pad;
+    wrow = p->wfb + (y - 1) * PPU_WS_STRIDE + PPU_WS_MAX;
+    if (render_line_core(p, y, wrow, pad)) {
+        memcpy(out, wrow, 256 * sizeof *out);
+    } else {
+        /* A 256-only line: black side bars. */
+        memcpy(out, wrow, 256 * sizeof *out);
+        memset(wrow - pad, 0, (size_t)pad * sizeof *out);
+        memset(wrow + 256, 0, (size_t)pad * sizeof *out);
+    }
+}
+

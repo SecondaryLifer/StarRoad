@@ -177,19 +177,63 @@ static void dma_normal(snes_t *s) {
     sa1_regs_t *r = &s->r;
     uint8_t sd = r->dcnt & 3, dd = (r->dcnt >> 2) & 1;
     uint32_t n = r->dtc;
-    while (n--) {
-        uint8_t v;
-        uint32_t src = r->dsa & 0xFFFFFF;
-        switch (sd) {
-        case 0: v = s->rom[sa1_rom_offset(s, src)]; break;
-        case 1: v = s->bwram[src & (s->bwram_size - 1)]; break;
-        default: v = s->iram[src & 0x7FF]; break;
+    uint32_t bwmask = s->bwram_size - 1;
+
+    /* Disjoint source/destination devices: copy contiguous chunks via memcpy
+     * across ROM banking boundaries, BW-RAM wrap, and I-RAM wrap. */
+    if (sd == 0 || ((sd == 1) != (dd == 1))) {
+        while (n > 0) {
+            const uint8_t *src_ptr;
+            uint8_t *dst_ptr;
+            uint32_t src_rem, dst_rem, chunk;
+
+            if (sd == 0) {
+                uint32_t src = r->dsa & 0xFFFFFFu;
+                uint32_t roff = sa1_rom_offset(s, src);
+                uint32_t rrem = s->rom_size - roff;
+                src_ptr = s->rom + roff;
+                src_rem = (src >= 0xC00000u) ? (0x100000u - (src & 0xFFFFFu))
+                                             : (0x8000u - (src & 0x7FFFu));
+                if (src_rem > rrem) src_rem = rrem;
+            } else if (sd == 1) {
+                uint32_t off = r->dsa & bwmask;
+                src_ptr = s->bwram + off;
+                src_rem = s->bwram_size - off;
+            } else {
+                uint32_t off = r->dsa & 0x7FFu;
+                src_ptr = s->iram + off;
+                src_rem = 0x800u - off;
+            }
+
+            if (dd == 0) {
+                uint32_t off = r->dda & 0x7FFu;
+                dst_ptr = s->iram + off;
+                dst_rem = 0x800u - off;
+            } else {
+                uint32_t off = r->dda & bwmask;
+                dst_ptr = s->bwram + off;
+                dst_rem = s->bwram_size - off;
+            }
+
+            chunk = n;
+            if (chunk > src_rem) chunk = src_rem;
+            if (chunk > dst_rem) chunk = dst_rem;
+            memcpy(dst_ptr, src_ptr, chunk);
+            r->dsa += chunk;
+            r->dda += chunk;
+            s->sa1.clock += 2 * (int64_t)chunk;
+            n -= chunk;
         }
-        if (dd == 0) s->iram[r->dda & 0x7FF] = v;
-        else s->bwram[r->dda & (s->bwram_size - 1)] = v;
-        r->dsa++;
-        r->dda++;
-        s->sa1.clock += 2;
+    } else {
+        while (n--) {
+            uint8_t v = (sd == 1) ? s->bwram[r->dsa & bwmask]
+                                  : s->iram[r->dsa & 0x7FFu];
+            if (dd == 0) s->iram[r->dda & 0x7FFu] = v;
+            else s->bwram[r->dda & bwmask] = v;
+            r->dsa++;
+            r->dda++;
+            s->sa1.clock += 2;
+        }
     }
     r->dtc = 0;
     r->dma_irqfl = 1;
@@ -207,6 +251,30 @@ static void dma_cc1_start(snes_t *s) {
     s->r.chdma_irqfl = 1;
     snes_update_cpu_irq(s);
 }
+
+/* Spreads a 4-bit pixel's bitplanes 0..3 into bit 0 of bytes 0..3. */
+#define CC1_NIB(n) \
+    (((uint32_t)((n) & 1u)) | (((uint32_t)(((n) >> 1) & 1u)) << 8) | \
+     (((uint32_t)(((n) >> 2) & 1u)) << 16) | (((uint32_t)(((n) >> 3) & 1u)) << 24))
+static const uint32_t k_cc1_nib[16] = {
+    CC1_NIB(0),  CC1_NIB(1),  CC1_NIB(2),  CC1_NIB(3),
+    CC1_NIB(4),  CC1_NIB(5),  CC1_NIB(6),  CC1_NIB(7),
+    CC1_NIB(8),  CC1_NIB(9),  CC1_NIB(10), CC1_NIB(11),
+    CC1_NIB(12), CC1_NIB(13), CC1_NIB(14), CC1_NIB(15),
+};
+#undef CC1_NIB
+
+/* Spreads two 2-bit pixels (nibble = p0 | (p1 << 2)) into bits 1,0 of bytes 0..1. */
+#define CC1_2BPP(n) \
+    ((uint16_t)((((n) & 1u) << 1) | ((((n) >> 1) & 1u) << 9) | \
+                ((((n) >> 2) & 1u) << 0) | ((((n) >> 3) & 1u) << 8)))
+static const uint16_t k_cc1_2bpp[16] = {
+    CC1_2BPP(0),  CC1_2BPP(1),  CC1_2BPP(2),  CC1_2BPP(3),
+    CC1_2BPP(4),  CC1_2BPP(5),  CC1_2BPP(6),  CC1_2BPP(7),
+    CC1_2BPP(8),  CC1_2BPP(9),  CC1_2BPP(10), CC1_2BPP(11),
+    CC1_2BPP(12), CC1_2BPP(13), CC1_2BPP(14), CC1_2BPP(15),
+};
+#undef CC1_2BPP
 
 uint8_t sa1_cc1_read(snes_t *s, uint32_t addr) {
     sa1_regs_t *r = &s->r;
@@ -229,27 +297,59 @@ uint8_t sa1_cc1_read(snes_t *s, uint32_t addr) {
         uint32_t ty = tile >> size;
         uint32_t tx = tile & ((1u << size) - 1);
         uint32_t bw = r->dsa + ty * 8 * bpl + tx * bpp;
-        for (unsigned y = 0; y < 8; y++) {
-            uint64_t data = 0;
-            for (unsigned byte = 0; byte < bpp; byte++)
-                data |= (uint64_t)s->bwram[(bw + byte) & bwmask] << (byte << 3);
-            bw += bpl;
-            uint8_t out[8] = {0, 0, 0, 0, 0, 0, 0, 0};
-            for (unsigned x = 0; x < 8; x++) {
-                out[0] |= (uint8_t)((data & 1) << (7 - x)); data >>= 1;
-                out[1] |= (uint8_t)((data & 1) << (7 - x)); data >>= 1;
-                if (cb == 2) continue;
-                out[2] |= (uint8_t)((data & 1) << (7 - x)); data >>= 1;
-                out[3] |= (uint8_t)((data & 1) << (7 - x)); data >>= 1;
-                if (cb == 1) continue;
-                out[4] |= (uint8_t)((data & 1) << (7 - x)); data >>= 1;
-                out[5] |= (uint8_t)((data & 1) << (7 - x)); data >>= 1;
-                out[6] |= (uint8_t)((data & 1) << (7 - x)); data >>= 1;
-                out[7] |= (uint8_t)((data & 1) << (7 - x)); data >>= 1;
+        uint8_t *iram = s->iram;
+        const uint8_t *bwram = s->bwram;
+        uint32_t dda = r->dda;
+
+        if (cb == 1) {
+            for (unsigned y = 0; y < 8; y++) {
+                uint8_t b0 = bwram[(bw + 0) & bwmask];
+                uint8_t b1 = bwram[(bw + 1) & bwmask];
+                uint8_t b2 = bwram[(bw + 2) & bwmask];
+                uint8_t b3 = bwram[(bw + 3) & bwmask];
+                bw += bpl;
+                uint32_t w = (k_cc1_nib[b0 & 15u] << 7) | (k_cc1_nib[b0 >> 4] << 6) |
+                             (k_cc1_nib[b1 & 15u] << 5) | (k_cc1_nib[b1 >> 4] << 4) |
+                             (k_cc1_nib[b2 & 15u] << 3) | (k_cc1_nib[b2 >> 4] << 2) |
+                             (k_cc1_nib[b3 & 15u] << 1) |  k_cc1_nib[b3 >> 4];
+                uint32_t p = dda + (y << 1);
+                iram[(p +  0) & 0x7FFu] = (uint8_t)w;
+                iram[(p +  1) & 0x7FFu] = (uint8_t)(w >> 8);
+                iram[(p + 16) & 0x7FFu] = (uint8_t)(w >> 16);
+                iram[(p + 17) & 0x7FFu] = (uint8_t)(w >> 24);
             }
-            for (unsigned byte = 0; byte < bpp; byte++) {
-                uint32_t p = r->dda + (y << 1) + ((byte & 6) << 3) + (byte & 1);
-                s->iram[p & 0x7FF] = out[byte];
+        } else if (cb == 2) {
+            for (unsigned y = 0; y < 8; y++) {
+                uint8_t b0 = bwram[(bw + 0) & bwmask];
+                uint8_t b1 = bwram[(bw + 1) & bwmask];
+                bw += bpl;
+                uint16_t w = (uint16_t)((k_cc1_2bpp[b0 & 15u] << 6) |
+                                        (k_cc1_2bpp[b0 >> 4] << 4) |
+                                        (k_cc1_2bpp[b1 & 15u] << 2) |
+                                         k_cc1_2bpp[b1 >> 4]);
+                uint32_t p = dda + (y << 1);
+                iram[(p + 0) & 0x7FFu] = (uint8_t)w;
+                iram[(p + 1) & 0x7FFu] = (uint8_t)(w >> 8);
+            }
+        } else {
+            for (unsigned y = 0; y < 8; y++) {
+                uint32_t w0 = 0, w1 = 0;
+                for (unsigned x = 0; x < 8; x++) {
+                    uint8_t bx = bwram[(bw + x) & bwmask];
+                    unsigned sh = 7u - x;
+                    w0 |= k_cc1_nib[bx & 15u] << sh;
+                    w1 |= k_cc1_nib[bx >> 4]  << sh;
+                }
+                bw += bpl;
+                uint32_t p = dda + (y << 1);
+                iram[(p +  0) & 0x7FFu] = (uint8_t)w0;
+                iram[(p +  1) & 0x7FFu] = (uint8_t)(w0 >> 8);
+                iram[(p + 16) & 0x7FFu] = (uint8_t)(w0 >> 16);
+                iram[(p + 17) & 0x7FFu] = (uint8_t)(w0 >> 24);
+                iram[(p + 32) & 0x7FFu] = (uint8_t)w1;
+                iram[(p + 33) & 0x7FFu] = (uint8_t)(w1 >> 8);
+                iram[(p + 48) & 0x7FFu] = (uint8_t)(w1 >> 16);
+                iram[(p + 49) & 0x7FFu] = (uint8_t)(w1 >> 24);
             }
         }
     }
