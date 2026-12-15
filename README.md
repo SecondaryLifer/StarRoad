@@ -7,7 +7,7 @@ ahead of time.
 
 <p align="center">
   <img src="docs/screenshots/field.png" width="380" alt="Mario in the hall of Bowser's Keep on the wide top screen; on the bottom screen the Party tab with his HP, flowers, coins and where he is">
-  <img src="docs/screenshots/keep.png" width="380" alt="Mario crossing the bridge to Bowser's Keep; on the bottom screen his full stats and equipment">
+  <img src="docs/screenshots/battle.png" width="380" alt="The chandelier battle against Bowser, with Mario's battle commands on the top screen; on the bottom screen his full stats and equipment">
 </p>
 
 **Star Road contains no game data.** You need your own ROM of the USA version.
