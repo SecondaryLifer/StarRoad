@@ -1,11 +1,11 @@
-STAR ROAD 0.2.1
+STAR ROAD 0.2.2
 ===============
 
 A fan-made 3DS app that runs Super Mario RPG: Legend of the Seven Stars
 (SNES, 1996). It does NOT contain the game: you need your own copy, dumped
 from your own cartridge. Not affiliated with Nintendo or Square Enix.
 
-This is an early release (0.2.1). Expect bugs; please report them (see the end).
+This is an early release (0.2.2). Expect bugs; please report them (see the end).
 
 
 WHAT YOU NEED
@@ -63,6 +63,13 @@ OLD 3DS vs NEW 3DS
   Keep flyover and the world map) switch automatically to CPU drawing at
   around 30 drawn fps without stalling gameplay. Real Old 3DS reports are
   still very helpful while we keep tuning for console hardware.
+
+
+CHANGES IN 0.2.2
+----------------
+* Fixed a startup crash (ARM11 svcBreak in __system_allocateHeaps) on real
+  New 3DS / New 2DS consoles introduced in 0.2.1 when capping the linear heap
+  without capping the application heap inside the 96 MB virtual heap region.
 
 
 CHANGES IN 0.2.1

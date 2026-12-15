@@ -39,11 +39,16 @@
 #include "platform/video.h"
 
 /* The core is an interpreter with shallow call depth; 256 KB is plenty
- * (matches StackSize in cia/StarRoad.rsf). Cap the linear heap at 8 MB
- * (~4.5 MB used by GPU command buffer, VBOs, tile atlas, and audio/video
- * buffers) so C3D_FrameEnd(0)'s linear-heap data-cache flush doesn't sweep
- * 30 MB of unused FCRAM every frame on an Old 3DS. */
+ * (matches StackSize in cia/StarRoad.rsf). Both heaps MUST be sized
+ * explicitly together: if only __ctru_linear_heap_size is set, libctru hands
+ * all remaining RAM (~114 MB on New 3DS's 124 MB SystemModeExt) to
+ * __ctru_heap_size, overflowing the 96 MB virtual heap window
+ * (0x08000000..0x0E000000) and panicking in __system_allocateHeaps at boot.
+ * Peak malloc usage is ~6.5 MB and linear allocations use ~4.5 MB, so
+ * 16 MB + 8 MB fits comfortably on every console and launcher mode while
+ * keeping C3D_FrameEnd(0)'s linear-heap flush down to 8 MB on Old 3DS. */
 unsigned int __stacksize__ = 256 * 1024;
+u32 __ctru_heap_size = 16 * 1024 * 1024;
 u32 __ctru_linear_heap_size = 8 * 1024 * 1024;
 
 /* Widescreen: 32 extra SNES pixels per side, 320x224 shown at 400x240 with
