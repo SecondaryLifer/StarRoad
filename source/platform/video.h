@@ -26,6 +26,10 @@ void video_fini(void);
  * VIDEO_TEX_W x VIDEO_TEX_H allocated. */
 void video_upload_rgb565(const uint16_t *rgb565_linear, int width, int lines);
 
+/* Present an already-rendered VIDEO_TEX_W x VIDEO_TEX_H VRAM texture (e.g.
+ * from gpu_ppu) directly without a display-transfer upload. */
+void video_use_tex(C3D_Tex *tex, int width, int lines);
+
 typedef enum {
     VIDEO_SCALE_4_3,
     VIDEO_SCALE_STRETCH,

@@ -13,7 +13,6 @@
  * keeps the log (and the replay of its register traffic) small. */
 #define MAX_PENDING 6
 
-static uint16_t *s_lut;          /* BGR555 -> RGB565 */
 static uint16_t *s_buf[2];       /* converted pictures, linear memory */
 static int       s_buf_lines[2];
 static int       s_buf_width[2];
@@ -36,39 +35,54 @@ static snes_render_job_t s_jobs[MAX_WORKERS];
 #define s_job s_jobs[0]
 static int       s_job_buf, s_job_lines;
 static const snes_t *s_snes;
-static bool      s_busy;         /* a job was handed out and not yet collected */
-static int       s_pending;      /* emulated frames in the current log */
+static bool      s_busy;             /* a job was handed out and not yet collected */
+static bool      s_need_fast_resync; /* logs were dropped while busy or on GPU frames */
+static int       s_pending;          /* emulated frames in the current log */
 static volatile u64 s_work_ticks;
 static volatile u32 s_work_frames;
 static u32       s_stat_emulated, s_stat_drawn;
+
+/* Branchless SWAR conversion of two packed BGR555 pixels (0bbbbbgggggrrrrr)
+ * to two packed RGB565 pixels (rrrrrggggggbbbbb) in registers with 0 bytes
+ * of lookup table memory. */
+static inline uint32_t bgr555x2_to_rgb565x2(uint32_t w) {
+    return ((w & 0x001F001Fu) << 11) |
+           ((w & 0x03E003E0u) << 1)  |
+           ((w & 0x02000200u) >> 4)  |
+           ((w & 0x7C007C00u) >> 10);
+}
 
 /* width is a multiple of 4; src rows are `stride` pixels apart.
  * dst lives in FCRAM (linearAlloc, 512-pixel stride = 1024 B/row), where
  * 32-bit aligned word stores are much faster than 16-bit halfword stores. */
 static void convert(const uint16_t *src, int stride, int width, uint16_t *dst, int lines) {
-    const uint16_t *lut = s_lut;
     if ((((uintptr_t)src | ((uintptr_t)(unsigned)stride << 1)) & 3u) == 0) {
         int words = width >> 1;
         for (int y = 0; y < lines; y++, src += stride, dst += BUF_W) {
             const uint32_t *src32 = (const uint32_t *)src;
             uint32_t *dst32 = (uint32_t *)dst;
-            for (int i = 0; i < words; i += 2) {
+            int i = 0;
+            for (; i + 1 < words; i += 2) {
                 uint32_t a = src32[i + 0], b = src32[i + 1];
-                dst32[i + 0] = (uint32_t)lut[a & 0x7FFFu] | ((uint32_t)lut[(a >> 16) & 0x7FFFu] << 16);
-                dst32[i + 1] = (uint32_t)lut[b & 0x7FFFu] | ((uint32_t)lut[(b >> 16) & 0x7FFFu] << 16);
+                dst32[i + 0] = bgr555x2_to_rgb565x2(a);
+                dst32[i + 1] = bgr555x2_to_rgb565x2(b);
             }
+            if (i < words) dst32[i] = bgr555x2_to_rgb565x2(src32[i]);
         }
         return;
     }
     for (int y = 0; y < lines; y++, src += stride, dst += BUF_W) {
         uint32_t *dst32 = (uint32_t *)dst;
-        for (int i = 0, w = 0; i < width; i += 4, w += 2) {
-            uint32_t p0 = lut[src[i + 0] & 0x7FFFu];
-            uint32_t p1 = lut[src[i + 1] & 0x7FFFu];
-            uint32_t p2 = lut[src[i + 2] & 0x7FFFu];
-            uint32_t p3 = lut[src[i + 3] & 0x7FFFu];
-            dst32[w + 0] = p0 | (p1 << 16);
-            dst32[w + 1] = p2 | (p3 << 16);
+        int i = 0, w = 0;
+        for (; i + 3 < width; i += 4, w += 2) {
+            uint32_t a = (uint32_t)src[i + 0] | ((uint32_t)src[i + 1] << 16);
+            uint32_t b = (uint32_t)src[i + 2] | ((uint32_t)src[i + 3] << 16);
+            dst32[w + 0] = bgr555x2_to_rgb565x2(a);
+            dst32[w + 1] = bgr555x2_to_rgb565x2(b);
+        }
+        if (i + 1 < width) {
+            uint32_t a = (uint32_t)src[i + 0] | ((uint32_t)src[i + 1] << 16);
+            dst32[w] = bgr555x2_to_rgb565x2(a);
         }
     }
 }
@@ -133,20 +147,15 @@ static int core1_share(void) {
 
 render_mode_t render_init(snes_t *s) {
     s_snes = s;
-    s_lut = (uint16_t *)malloc(32768 * sizeof *s_lut);
+    s_need_fast_resync = false;
     for (int i = 0; i < 2; i++) {
         s_buf[i] = (uint16_t *)linearAlloc(BUF_W * BUF_H * sizeof(uint16_t));
         if (s_buf[i]) memset(s_buf[i], 0, BUF_W * BUF_H * sizeof(uint16_t));
         s_buf_width[i] = 256;
     }
-    if (!s_lut || !s_buf[0] || !s_buf[1]) {
+    if (!s_buf[0] || !s_buf[1]) {
         dbg_log("[render] alloc failed");
         return s_mode = RENDER_INLINE;
-    }
-    for (unsigned c = 0; c < 32768; c++) {
-        unsigned r = c & 31, g = (c >> 5) & 31, b = (c >> 10) & 31;
-        unsigned g6 = (g << 1) | (g >> 4);
-        s_lut[c] = (uint16_t)((r << 11) | (g6 << 5) | b);
     }
     if (snes_set_deferred_render(s, 1) != 0) {
         dbg_log("[render] deferred mode unavailable (out of memory)");
@@ -234,8 +243,16 @@ void render_fini(void) {
         if (s_buf[i]) linearFree(s_buf[i]);
         s_buf[i] = NULL;
     }
-    free(s_lut);
-    s_lut = NULL;
+    s_need_fast_resync = false;
+}
+
+void render_notify_gpu_frame(snes_t *s, bool drawn) {
+    if (s_mode != RENDER_INLINE) poll();
+    s_stat_emulated++;
+    if (drawn) s_stat_drawn++;
+    snes_drop_render_log(s);
+    s_need_fast_resync = true;
+    s_pending = 0;
 }
 
 void render_frame_done(snes_t *s, bool want_picture, int max_skip) {
@@ -246,15 +263,23 @@ void render_frame_done(snes_t *s, bool want_picture, int max_skip) {
     bool must = s_pending > max_skip;
 
     if (s_mode == RENDER_INLINE) {
+        if (s_need_fast_resync) {
+            snes_render_resync_fast(s);
+            s_need_fast_resync = false;
+        }
         /* Fixed skip: draw every (max_skip + 1)th frame. Undrawn frames
          * still have to be replayed, but only their register writes. */
         if (!must) return;
         snes_take_render_job(s, &s_job);
+        if (s_job.len == 0) {
+            s_pending = 0;
+            return;
+        }
         if (!want_picture) s_job.render_from = s_job.len;
         s_job_buf = (s_latest + 1) & 1;
         s_job_lines = snes_visible_lines(s);
         run_job(0);
-        if (want_picture) {
+        if (want_picture && s_job.render_from < s_job.len) {
             s_latest = s_job_buf;
             s_seq++;
             s_stat_drawn++;
@@ -264,15 +289,28 @@ void render_frame_done(snes_t *s, bool want_picture, int max_skip) {
     }
 
     if (!poll()) {
-        /* Still drawing an older frame: let this one ride along in the
-         * log unless the log is already long enough. */
-        if (!must) return;
-        collect();
+        /* Worker is still busy (e.g. Old 3DS 30% Core 1 share): never stall
+         * Core 0 waiting for it. Cap log growth by dropping the accumulated
+         * log and flagging a fast resync once the worker finishes. */
+        if (s_pending >= 2) {
+            snes_drop_render_log(s);
+            s_need_fast_resync = true;
+            s_pending = 0;
+        }
+        return;
+    }
+    if (s_need_fast_resync) {
+        snes_render_resync_fast(s);
+        s_need_fast_resync = false;
     }
     if (!want_picture && !must) return;
     snes_take_render_job(s, &s_job);
+    if (s_job.len == 0) {
+        s_pending = 0;
+        return;
+    }
     if (!want_picture) s_job.render_from = s_job.len;
-    else s_stat_drawn++;
+    else if (s_job.render_from < s_job.len) s_stat_drawn++;
     if (s_workers > 1) snes_render_job_split(s, &s_jobs[0], &s_jobs[1], s_split);
     s_job_buf = (s_latest + 1) & 1;
     s_job_lines = snes_visible_lines(s);
@@ -302,6 +340,7 @@ void render_set_widescreen(snes_t *s, int pad) {
 void render_resync(snes_t *s) {
     collect();
     snes_render_resync(s);
+    s_need_fast_resync = false;
     s_pending = 0;
 }
 

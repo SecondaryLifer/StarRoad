@@ -55,12 +55,12 @@ git submodule update --init --recursive
 # Activate the Python venv (see above), then:
 make                # full build: stage romfs + generate sa1_native.c + cross-compile + .cia
 make 3dsx           # just the .3dsx (skips .cia packaging)
-make native         # (re)generate source/game/generated/sa1_native.c from user/smrpg.sfc
+make native         # (re)generate source/game/generated/sa1_native.c from disassembly
 make NO_NATIVE=1    # full build without generated SA-1 C (interpreter only)
 make cia            # package .cia (needs .elf and .smdh from a prior build)
 make assets         # re-stage romfs from user/smrpg.sfc only
 make prof           # generate PC profile histograms (.cache/prof/*.txt) via smrpg_host
-make dist           # ROM-free .3dsx + .cia zip (NO_NATIVE=1, checked by check_no_rom.py)
+make dist           # ROM-free .3dsx + .cia zip (includes sa1_native, checked by check_no_rom.py)
 make clean          # remove all build artefacts
 ```
 
@@ -68,7 +68,7 @@ The top-level Makefile auto-detects whether devkitPro is installed on your host.
 
 ### Translated SA-1 code (`make native`)
 
-During a personal build (`make` or `make 3dsx`), `tools/nativize.py` translates the profiled SA-1 65c816 basic blocks from `user/smrpg.sfc` (guided by `.cache/prof/{menu_full,newgame,attract_full,heavy}.txt`, generated automatically via `smrpg_host` if missing) into `source/game/generated/sa1_native.c`. Because that file contains immediate operands and addresses read from the ROM, it is gitignored and skipped (`NO_NATIVE=1`) whenever `make dist` builds a ROM-free archive.
+During `make`, `make 3dsx`, or `make dist`, `tools/nativize.py` assembles SA-1 banks `$C0-$FF` directly from the public disassembly (`third_party/disassembly/SMRPG/Routine_Macros_SMRPG.asm`) and translates the hot basic blocks listed in `tools/sa1_hot_pcs.txt` into `source/game/generated/sa1_native.c`. Neither `user/smrpg.sfc` nor `.cache/prof/` is required at build time, long ROM data reads go through `cpu_native_rom` at runtime, and `tools/check_no_rom.py` verifies that `sa1_native.c` and the final `.elf`/`.3dsx`/`.cia` contain zero ROM bytes.
 
 Two output formats:
 
@@ -103,4 +103,4 @@ tools/azahar/bench.sh --n3ds     # New 3DS, translated SA-1 (Auto -> Full tier)
 make dist
 ```
 
-Builds `.cia` and `.3dsx` with `NO_NATIVE=1` and a ROM-free `romfs`, checks every output binary with `tools/check_no_rom.py`, and packs `dist/StarRoad-test-<date>.zip` with `docs/TESTING.md` as `README.txt` while leaving `source/game/generated/sa1_native.c` intact on disk. At runtime the app loads the player's own Super Mario RPG (USA) dump (CRC32 `1B8A0625`, `.sfc`/`.smc`, headered or unheadered) from `sdmc:/3ds/StarRoad/` (`source/platform/romload.c`). Running plain `make` afterwards relinks your personal build.
+Builds `.cia` and `.3dsx` with `sa1_native.o` compiled in and a ROM-free `romfs`, checks every output binary and `sa1_native.c` with `tools/check_no_rom.py`, and packs `dist/StarRoad-0.2.0.zip` with `docs/TESTING.md` as `README.txt`. At runtime the app loads the player's own Super Mario RPG (USA) dump (CRC32 `1B8A0625`, `.sfc`/`.smc`, headered or unheadered) from `sdmc:/3ds/StarRoad/` (`source/platform/romload.c`) and verifies it before enabling the translated SA-1 hooks. Running plain `make` afterwards relinks your personal build.

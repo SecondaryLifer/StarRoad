@@ -121,6 +121,47 @@ const uint16_t *snes_render_wide_n(const snes_t *s, int n, int *pad, int *stride
 /* Drops both logs and copies the live PPU into the render PPU (no job may
  * be running). Used after the machine state was replaced. */
 void snes_render_resync(snes_t *s);
+/* Drop any pending deferred-render log without blocking (when worker is busy). */
+void snes_drop_render_log(snes_t *s);
+/* Fast delta-VRAM resync of rppu (and rppu2) from live s->ppu (<0.05ms, preserves clean tile cache!). */
+void snes_render_resync_fast(snes_t *s);
+
+#define SNES_GPU_MAX_BANDS 32
+typedef struct {
+    uint16_t y0, y1;          /* visible scanlines [y0..y1], 1-based (1..224 or 1..239) */
+    uint8_t  inidisp;         /* $2100 */
+    uint8_t  obsel;           /* $2101 */
+    uint8_t  bgmode;          /* $2105 */
+    uint8_t  bgsc[4];         /* $2107-$210A */
+    uint8_t  bgnba[2];        /* $210B-$210C */
+    uint16_t hofs[4];
+    uint16_t vofs[4];
+    uint8_t  tm, ts, tmw, tsw;
+    uint8_t  w12sel, w34sel, wobjsel, wbglog, wobjlog;
+    uint8_t  wh[4];
+    uint8_t  cgwsel, cgadsub;
+    uint16_t fixed_color;
+} snes_gpu_band_t;
+
+typedef struct {
+    int             can_gpu;           /* 1 if entire visible frame is GPU-renderable, 0 = use software PPU */
+    int             vis_lines;         /* 224 or 239 */
+    int             ws_pad;            /* >0 if this frame is active widescreen (e.g. 32), else 0 */
+    int             nbands;            /* 1..SNES_GPU_MAX_BANDS */
+    snes_gpu_band_t bands[SNES_GPU_MAX_BANDS];
+    uint64_t        vram_dirty_blocks; /* bit k (0..63): VRAM words [k*512 .. k*512+511] modified since last take */
+    uint16_t        cgram_dirty_pals;  /* bit p (0..15): CGRAM [p*16 .. p*16+15] modified since last take */
+} snes_gpu_frame_t;
+
+void snes_take_gpu_frame(snes_t *s, snes_gpu_frame_t *out);
+
+/* Read-only widescreen side-column data captured by ws_capture on s for the current frame (bg = 0..2):
+ * returns 1 if layer `bg` has room-map side tiles, 2 if layer `bg` wraps VRAM, 0 if sides are empty. */
+int snes_gpu_ws_layer(const snes_t *s, int bg, int16_t *tc0_out, uint64_t *have_out,
+                      const uint32_t **clear_out, const uint16_t (**entries_out)[32]);
+
+/* Per-scanline BGR555 backdrop (cgram[0]) captured at visible lines 1..vis_lines (indexed y - 1). */
+const uint16_t *snes_gpu_backdrops(const snes_t *s);
 
 /* Widescreen (deferred rendering only): the render PPU draws `pad` extra
  * columns on each side (0 = off, max SNES_WS_MAX). Emulation is not

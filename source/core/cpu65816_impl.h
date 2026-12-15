@@ -56,6 +56,7 @@ FORCE_INLINE void core_load(core_t *c, cpu65816_t *m, int64_t until) {
     c->ccost = 0;
     c->until = until;
     c->budget = (int32_t)(until - m->clock);
+    m->clock = until;
     c->m = m;
 }
 
@@ -67,39 +68,44 @@ FORCE_INLINE void core_store(const core_t *c, cpu65816_t *m) {
 
 #define WAKE_POLL 32
 
-/* Slow paths take plain values so the caller's core_t never escapes
- * (cpu65816.c). */
+/* Slow paths take <=4 32-bit register args (with active slice `until` held in
+ * m->clock while core_t is loaded) so core_t never escapes and call sites emit
+ * zero 64-bit arithmetic or stack argument spills on 32-bit ARMv6K. */
 __attribute__((noinline)) uint8_t cpu_io_read(cpu65816_t *m, int64_t now, uint8_t mdr, uint32_t a);
 __attribute__((noinline)) void cpu_io_write(cpu65816_t *m, int64_t now, uint32_t a, uint8_t v);
 int cpu_idle_loop(cpu65816_t *m, uint8_t pb, uint16_t d, uint8_t db, uint8_t p, uint16_t target, uint16_t branch_pc);
 __attribute__((noinline)) void cpu_sync_shared(cpu65816_t *m, int64_t now);
 int cpu_spin_check(cpu65816_t *m, int64_t now, uint32_t key);
 
-/* Charges an access to page pg; for a shared page first lets the other CPU
- * catch up to the access time (which may remap pages: callers read the
- * page pointer afterwards). */
-FORCE_INLINE void charge(core_t *c, uint32_t pg) {
-    uint8_t cost = c->m->rcost[pg];
-    if (__builtin_expect(cost & CPU_SHARED, 0)) {
-        c->budget -= cost & (uint8_t)~CPU_SHARED;
-        cpu_sync_shared(c->m, c->until - c->budget);
-        c->cpg = ~0u;   /* the other CPU ran: mappings may have changed */
-    } else {
-        c->budget -= cost;
-    }
-}
+__attribute__((noinline)) uint64_t cpu_rd8_slow(cpu65816_t *m, int32_t budget, uint32_t a, uint8_t mdr);
+__attribute__((noinline)) int32_t  cpu_wr8_slow(cpu65816_t *m, int32_t budget, uint32_t a, uint8_t v);
+__attribute__((noinline)) uint64_t cpu_rd16_slow(cpu65816_t *m, int32_t budget, uint32_t a, uint32_t mdr_wrap);
+__attribute__((noinline)) int32_t  cpu_wr16_slow(cpu65816_t *m, int32_t budget, uint32_t a, uint32_t v_wrap);
+__attribute__((noinline)) int32_t  cpu_wr16_rmw_slow(cpu65816_t *m, int32_t budget, uint32_t a, uint32_t v_wrap);
+__attribute__((noinline)) uint64_t cpu_fetch16_slow(cpu65816_t *m, int32_t budget, uint32_t pb_mdr, uint16_t pc);
+__attribute__((noinline)) uint64_t cpu_fetch24_slow(cpu65816_t *m, int32_t budget, uint32_t pb_mdr, uint16_t pc);
+__attribute__((noinline)) int32_t  cpu_push16_emu_slow(cpu65816_t *m, int32_t budget, uint16_t s, uint16_t v);
+__attribute__((noinline)) uint64_t cpu_pull16_emu_slow(cpu65816_t *m, int32_t budget, uint16_t s, uint8_t mdr);
+__attribute__((noinline)) uint32_t cpu_adc8_bcd(uint8_t a, uint8_t data, uint8_t p);
+__attribute__((noinline)) uint32_t cpu_adc16_bcd(uint16_t a, uint16_t data, uint8_t p);
+__attribute__((noinline)) uint32_t cpu_sbc8_bcd(uint8_t a, uint8_t data, uint8_t p);
+__attribute__((noinline)) uint32_t cpu_sbc16_bcd(uint16_t a, uint16_t data, uint8_t p);
+__attribute__((noinline)) void     cpu_do_cold_op(cpu65816_t *m, int64_t until, uint8_t op);
+__attribute__((noinline)) int      cpu_handle_attn(cpu65816_t *m, int64_t until, int32_t *poll_io, int32_t wake_poll);
+__attribute__((noinline)) int      cpu_branch_idle(cpu65816_t *m, int32_t budget, uint16_t npc, uint16_t bpc);
 
 FORCE_INLINE uint8_t rd8(core_t *c, uint32_t a) {
     uint32_t pg = (a >> 12) & (CPU_PAGES - 1);
-    const uint8_t *p;
+    uint8_t cost = c->m->rcost[pg];
+    const uint8_t *p = c->m->rpage[pg];
     uint8_t v;
-    charge(c, pg);
-    p = c->m->rpage[pg];
-    if (__builtin_expect(p != NULL, 1)) {
+    if (__builtin_expect(p != NULL && !(cost & CPU_SHARED), 1)) {
+        c->budget -= cost;
         v = p[a & 0xFFF];
     } else {
-        v = cpu_io_read(c->m, c->until - c->budget, c->mdr, a);
-        c->budget = (int32_t)(c->until - c->m->clock);   /* IO may take time (DMA) */
+        uint64_t r = cpu_rd8_slow(c->m, c->budget, a, c->mdr);
+        c->budget = (int32_t)(r >> 32);
+        v = (uint8_t)r;
         c->cpg = ~0u;
     }
     c->mdr = v;
@@ -108,15 +114,14 @@ FORCE_INLINE uint8_t rd8(core_t *c, uint32_t a) {
 
 FORCE_INLINE void wr8(core_t *c, uint32_t a, uint8_t v) {
     uint32_t pg = (a >> 12) & (CPU_PAGES - 1);
-    uint8_t *p;
-    charge(c, pg);
-    p = c->m->wpage[pg];
+    uint8_t cost = c->m->rcost[pg];
+    uint8_t *p = c->m->wpage[pg];
     c->mdr = v;
-    if (__builtin_expect(p != NULL, 1)) {
+    if (__builtin_expect(p != NULL && !(cost & CPU_SHARED), 1)) {
+        c->budget -= cost;
         p[a & 0xFFF] = v;
     } else {
-        cpu_io_write(c->m, c->until - c->budget, a, v);
-        c->budget = (int32_t)(c->until - c->m->clock);
+        c->budget = cpu_wr8_slow(c->m, c->budget, a, v);
         c->cpg = ~0u;
     }
 }
@@ -127,82 +132,79 @@ FORCE_INLINE void wr8(core_t *c, uint32_t a, uint8_t v) {
  * stack); wrap=0: plain 24-bit increment. */
 FORCE_INLINE uint16_t rd16(core_t *c, uint32_t a, int wrap) {
     uint32_t off = a & 0xFFF;
-    if (__builtin_expect(off != 0xFFF, 1)) {
-        uint32_t pg = (a >> 12) & (CPU_PAGES - 1);
-        uint8_t cost = c->m->rcost[pg];
-        const uint8_t *p = c->m->rpage[pg];
-        if (__builtin_expect(p != NULL && !(cost & CPU_SHARED), 1)) {
-            uint8_t lo = p[off], hi = p[off + 1];
-            c->budget -= 2 * cost;
-            c->mdr = hi;
-            return (uint16_t)(lo | ((uint16_t)hi << 8));
-        }
+    uint32_t pg = (a >> 12) & (CPU_PAGES - 1);
+    uint8_t cost = c->m->rcost[pg];
+    const uint8_t *p = c->m->rpage[pg];
+    if (__builtin_expect(off != 0xFFF && p != NULL && !(cost & CPU_SHARED), 1)) {
+        uint8_t lo = p[off], hi = p[off + 1];
+        c->budget -= 2 * cost;
+        c->mdr = hi;
+        return (uint16_t)(lo | ((uint16_t)hi << 8));
     }
     {
-        uint8_t lo = rd8(c, a);
-        uint32_t a2 = wrap ? ((a & 0xFF0000) | ((a + 1) & 0xFFFF)) : ((a + 1) & 0xFFFFFF);
-        return (uint16_t)(lo | (rd8(c, a2) << 8));
+        uint64_t r = cpu_rd16_slow(c->m, c->budget, a,
+                                   (uint32_t)c->mdr | ((uint32_t)(wrap != 0) << 8));
+        uint16_t v = (uint16_t)r;
+        c->budget = (int32_t)(r >> 32);
+        c->mdr = (uint8_t)(v >> 8);
+        c->cpg = ~0u;
+        return v;
     }
 }
 
 FORCE_INLINE void wr16(core_t *c, uint32_t a, uint16_t v, int wrap) {
     uint32_t off = a & 0xFFF;
-    if (__builtin_expect(off != 0xFFF, 1)) {
-        uint32_t pg = (a >> 12) & (CPU_PAGES - 1);
-        uint8_t cost = c->m->rcost[pg];
-        uint8_t *p = c->m->wpage[pg];
-        if (__builtin_expect(p != NULL && !(cost & CPU_SHARED), 1)) {
-            uint8_t hi = (uint8_t)(v >> 8);
-            c->budget -= 2 * cost;
-            p[off] = (uint8_t)v;
-            p[off + 1] = hi;
-            c->mdr = hi;
-            return;
-        }
+    uint32_t pg = (a >> 12) & (CPU_PAGES - 1);
+    uint8_t cost = c->m->rcost[pg];
+    uint8_t *p = c->m->wpage[pg];
+    if (__builtin_expect(off != 0xFFF && p != NULL && !(cost & CPU_SHARED), 1)) {
+        uint8_t hi = (uint8_t)(v >> 8);
+        c->budget -= 2 * cost;
+        p[off] = (uint8_t)v;
+        p[off + 1] = hi;
+        c->mdr = hi;
+        return;
     }
-    {
-        uint32_t a2 = wrap ? ((a & 0xFF0000) | ((a + 1) & 0xFFFF)) : ((a + 1) & 0xFFFFFF);
-        wr8(c, a, (uint8_t)v);
-        wr8(c, a2, (uint8_t)(v >> 8));
-    }
+    c->budget = cpu_wr16_slow(c->m, c->budget, a,
+                              (uint32_t)v | ((uint32_t)(wrap != 0) << 16));
+    c->mdr = (uint8_t)(v >> 8);
+    c->cpg = ~0u;
 }
 
 /* RMW write-back order: high byte first (65816 behaviour). */
 FORCE_INLINE void wr16_rmw(core_t *c, uint32_t a, uint16_t v, int wrap) {
     uint32_t off = a & 0xFFF;
-    if (__builtin_expect(off != 0xFFF, 1)) {
-        uint32_t pg = (a >> 12) & (CPU_PAGES - 1);
-        uint8_t cost = c->m->rcost[pg];
-        uint8_t *p = c->m->wpage[pg];
-        if (__builtin_expect(p != NULL && !(cost & CPU_SHARED), 1)) {
-            uint8_t lo = (uint8_t)v;
-            c->budget -= 2 * cost;
-            p[off + 1] = (uint8_t)(v >> 8);
-            p[off] = lo;
-            c->mdr = lo;
-            return;
-        }
+    uint32_t pg = (a >> 12) & (CPU_PAGES - 1);
+    uint8_t cost = c->m->rcost[pg];
+    uint8_t *p = c->m->wpage[pg];
+    if (__builtin_expect(off != 0xFFF && p != NULL && !(cost & CPU_SHARED), 1)) {
+        uint8_t lo = (uint8_t)v;
+        c->budget -= 2 * cost;
+        p[off + 1] = (uint8_t)(v >> 8);
+        p[off] = lo;
+        c->mdr = lo;
+        return;
     }
-    {
-        uint32_t a2 = wrap ? ((a & 0xFF0000) | ((a + 1) & 0xFFFF)) : ((a + 1) & 0xFFFFFF);
-        wr8(c, a2, (uint8_t)(v >> 8));
-        wr8(c, a, (uint8_t)v);
-    }
+    c->budget = cpu_wr16_rmw_slow(c->m, c->budget, a,
+                                  (uint32_t)v | ((uint32_t)(wrap != 0) << 16));
+    c->mdr = (uint8_t)v;
+    c->cpg = ~0u;
 }
 
 #ifndef CPU_NATIVE
-/* Instruction-stream read. Same charge and result as rd8, but the page
- * lookup is cached while execution stays in one plain (unshared, mapped)
- * code page. */
-FORCE_INLINE uint8_t fetch8(core_t *c) {
+/* Opcode fetch: populates the 4 KB code-page cache when entering a new page. */
+FORCE_INLINE uint8_t fetch8_op(core_t *c) {
     uint32_t a = ((uint32_t)c->pb << 16) | c->pc;
     uint32_t pg = a >> 12;
     uint8_t v;
     if (__builtin_expect(pg != c->cpg, 0)) {
         uint8_t cost = c->m->rcost[pg];
         const uint8_t *p = c->m->rpage[pg];
-        if (!p || (cost & CPU_SHARED)) {
-            v = rd8(c, a);            /* IO or shared page: full path, no caching */
+        if (__builtin_expect(!p || (cost & CPU_SHARED), 0)) {
+            uint64_t r = cpu_rd8_slow(c->m, c->budget, a, c->mdr);
+            c->budget = (int32_t)(r >> 32);
+            v = (uint8_t)r;
+            c->mdr = v;
             c->pc++;
             return v;
         }
@@ -212,6 +214,24 @@ FORCE_INLINE uint8_t fetch8(core_t *c) {
     }
     c->budget -= c->ccost;
     v = c->cptr[a & 0xFFF];
+    c->mdr = v;
+    c->pc++;
+    return v;
+}
+
+/* Operand-stream read: c->cpg is already warm unless the instruction crosses a
+ * 4 KB boundary or runs out of IO/shared memory. */
+FORCE_INLINE uint8_t fetch8(core_t *c) {
+    uint32_t a = ((uint32_t)c->pb << 16) | c->pc;
+    uint8_t v;
+    if (__builtin_expect((a >> 12) == c->cpg, 1)) {
+        c->budget -= c->ccost;
+        v = c->cptr[a & 0xFFF];
+    } else {
+        uint64_t r = cpu_rd8_slow(c->m, c->budget, a, c->mdr);
+        c->budget = (int32_t)(r >> 32);
+        v = (uint8_t)r;
+    }
     c->mdr = v;
     c->pc++;
     return v;
@@ -228,8 +248,13 @@ FORCE_INLINE uint16_t fetch16(core_t *c) {
         return (uint16_t)(lo | ((uint16_t)hi << 8));
     }
     {
-        uint16_t lo = fetch8(c);
-        return (uint16_t)(lo | (fetch8(c) << 8));
+        uint64_t r = cpu_fetch16_slow(c->m, c->budget,
+                                      (uint32_t)c->pb | ((uint32_t)c->mdr << 8), c->pc);
+        uint16_t v = (uint16_t)r;
+        c->budget = (int32_t)(r >> 32);
+        c->mdr = (uint8_t)(v >> 8);
+        c->pc = (uint16_t)(c->pc + 2);
+        return v;
     }
 }
 
@@ -244,8 +269,13 @@ FORCE_INLINE uint32_t fetch24(core_t *c) {
         return (uint32_t)b0 | ((uint32_t)b1 << 8) | ((uint32_t)b2 << 16);
     }
     {
-        uint32_t lo = fetch16(c);
-        return lo | ((uint32_t)fetch8(c) << 16);
+        uint64_t r = cpu_fetch24_slow(c->m, c->budget,
+                                      (uint32_t)c->pb | ((uint32_t)c->mdr << 8), c->pc);
+        uint32_t v = (uint32_t)r & 0xFFFFFFu;
+        c->budget = (int32_t)(r >> 32);
+        c->mdr = (uint8_t)(v >> 16);
+        c->pc = (uint16_t)(c->pc + 3);
+        return v;
     }
 }
 #else
@@ -304,16 +334,23 @@ FORCE_INLINE void push16(core_t *c, uint16_t v) {
         push16n(c, v);
         return;
     }
-    push8(c, (uint8_t)(v >> 8));
-    push8(c, (uint8_t)v);
+    c->budget = cpu_push16_emu_slow(c->m, c->budget, c->s, v);
+    c->s = (uint16_t)(0x0100u | ((c->s - 2u) & 0xFFu));
+    c->mdr = (uint8_t)v;
+    c->cpg = ~0u;
 }
 
 FORCE_INLINE uint16_t pull16(core_t *c) {
     if (__builtin_expect(!c->e, 1))
         return pull16n(c);
     {
-        uint16_t lo = pull8(c);
-        return (uint16_t)(lo | (pull8(c) << 8));
+        uint64_t r = cpu_pull16_emu_slow(c->m, c->budget, c->s, c->mdr);
+        uint16_t v = (uint16_t)r;
+        c->s = (uint16_t)(0x0100u | ((c->s + 2u) & 0xFFu));
+        c->budget = (int32_t)(r >> 32);
+        c->mdr = (uint8_t)(v >> 8);
+        c->cpg = ~0u;
+        return v;
     }
 }
 
@@ -342,85 +379,65 @@ FORCE_INLINE void p_changed(core_t *c) {
 /* ----------------------------------------------------------- ALU ops -- */
 
 FORCE_INLINE void op_adc8(core_t *c, uint8_t data) {
-    int a = c->a & 0xFF, r, cf = c->p & PF_C;
     if (__builtin_expect(!(c->p & PF_D), 1)) {
-        r = a + data + cf;
+        int a = c->a & 0xFF;
+        int r = a + data + (c->p & PF_C);
+        uint8_t v = (~(a ^ data) & (a ^ r) & 0x80) ? PF_V : 0;
+        c->p = (uint8_t)((c->p & ~(PF_V | PF_C)) | v | (r > 0xFF ? PF_C : 0));
+        c->a = (uint16_t)((c->a & 0xFF00) | (r & 0xFF));
+        nz8(c, (uint8_t)r);
     } else {
-        r = (a & 0x0F) + (data & 0x0F) + cf;
-        if (r > 0x09) r += 0x06;
-        cf = r > 0x0F;
-        r = (a & 0xF0) + (data & 0xF0) + (cf << 4) + (r & 0x0F);
+        uint32_t rp = cpu_adc8_bcd((uint8_t)c->a, data, c->p);
+        c->a = (uint16_t)((c->a & 0xFF00) | (rp & 0xFF));
+        c->p = (uint8_t)(rp >> 16);
     }
-    uint8_t v = (~(a ^ data) & (a ^ r) & 0x80) ? PF_V : 0;
-    if ((c->p & PF_D) && r > 0x9F) r += 0x60;
-    c->p = (uint8_t)((c->p & ~(PF_V | PF_C)) | v | (r > 0xFF ? PF_C : 0));
-    c->a = (uint16_t)((c->a & 0xFF00) | (r & 0xFF));
-    nz8(c, (uint8_t)r);
 }
 
 FORCE_INLINE void op_adc16(core_t *c, uint16_t data) {
-    int a = c->a, r, cf = c->p & PF_C;
     if (__builtin_expect(!(c->p & PF_D), 1)) {
-        r = a + data + cf;
+        int a = c->a;
+        int r = a + data + (c->p & PF_C);
+        uint8_t v = (~(a ^ data) & (a ^ r) & 0x8000) ? PF_V : 0;
+        c->p = (uint8_t)((c->p & ~(PF_V | PF_C)) | v | (r > 0xFFFF ? PF_C : 0));
+        c->a = (uint16_t)r;
+        nz16(c, c->a);
     } else {
-        r = (a & 0x000F) + (data & 0x000F) + cf;
-        if (r > 0x0009) r += 0x0006;
-        cf = r > 0x000F;
-        r = (a & 0x00F0) + (data & 0x00F0) + (cf << 4) + (r & 0x000F);
-        if (r > 0x009F) r += 0x0060;
-        cf = r > 0x00FF;
-        r = (a & 0x0F00) + (data & 0x0F00) + (cf << 8) + (r & 0x00FF);
-        if (r > 0x09FF) r += 0x0600;
-        cf = r > 0x0FFF;
-        r = (a & 0xF000) + (data & 0xF000) + (cf << 12) + (r & 0x0FFF);
+        uint32_t rp = cpu_adc16_bcd(c->a, data, c->p);
+        c->a = (uint16_t)rp;
+        c->p = (uint8_t)(rp >> 16);
     }
-    uint8_t v = (~(a ^ data) & (a ^ r) & 0x8000) ? PF_V : 0;
-    if ((c->p & PF_D) && r > 0x9FFF) r += 0x6000;
-    c->p = (uint8_t)((c->p & ~(PF_V | PF_C)) | v | (r > 0xFFFF ? PF_C : 0));
-    c->a = (uint16_t)r;
-    nz16(c, c->a);
 }
 
 FORCE_INLINE void op_sbc8(core_t *c, uint8_t data) {
-    int a = c->a & 0xFF, r, cf = c->p & PF_C;
-    data = (uint8_t)~data;
     if (__builtin_expect(!(c->p & PF_D), 1)) {
-        r = a + data + cf;
+        int a = c->a & 0xFF;
+        uint8_t nd = (uint8_t)~data;
+        int r = a + nd + (c->p & PF_C);
+        uint8_t v = (~(a ^ nd) & (a ^ r) & 0x80) ? PF_V : 0;
+        c->p = (uint8_t)((c->p & ~(PF_V | PF_C)) | v | (r > 0xFF ? PF_C : 0));
+        c->a = (uint16_t)((c->a & 0xFF00) | (r & 0xFF));
+        nz8(c, (uint8_t)r);
     } else {
-        r = (a & 0x0F) + (data & 0x0F) + cf;
-        if (r <= 0x0F) r -= 0x06;
-        cf = r > 0x0F;
-        r = (a & 0xF0) + (data & 0xF0) + (cf << 4) + (r & 0x0F);
+        uint32_t rp = cpu_sbc8_bcd((uint8_t)c->a, data, c->p);
+        c->a = (uint16_t)((c->a & 0xFF00) | (rp & 0xFF));
+        c->p = (uint8_t)(rp >> 16);
     }
-    uint8_t v = (~(a ^ data) & (a ^ r) & 0x80) ? PF_V : 0;
-    if ((c->p & PF_D) && r <= 0xFF) r -= 0x60;
-    c->p = (uint8_t)((c->p & ~(PF_V | PF_C)) | v | (r > 0xFF ? PF_C : 0));
-    c->a = (uint16_t)((c->a & 0xFF00) | (r & 0xFF));
-    nz8(c, (uint8_t)r);
 }
 
 FORCE_INLINE void op_sbc16(core_t *c, uint16_t data) {
-    int a = c->a, r, cf = c->p & PF_C;
-    data = (uint16_t)~data;
     if (__builtin_expect(!(c->p & PF_D), 1)) {
-        r = a + data + cf;
+        int a = c->a;
+        uint16_t nd = (uint16_t)~data;
+        int r = a + nd + (c->p & PF_C);
+        uint8_t v = (~(a ^ nd) & (a ^ r) & 0x8000) ? PF_V : 0;
+        c->p = (uint8_t)((c->p & ~(PF_V | PF_C)) | v | (r > 0xFFFF ? PF_C : 0));
+        c->a = (uint16_t)r;
+        nz16(c, c->a);
     } else {
-        r = (a & 0x000F) + (data & 0x000F) + cf;
-        if (r <= 0x000F) r -= 0x0006;
-        cf = r > 0x000F;
-        r = (a & 0x00F0) + (data & 0x00F0) + (cf << 4) + (r & 0x000F);
-        if (r <= 0x00FF) r -= 0x0060;
-        cf = r > 0x00FF;
-        r = (a & 0x0F00) + (data & 0x0F00) + (cf << 8) + (r & 0x00FF);
-        if (r <= 0x0FFF) r -= 0x0600;
-        cf = r > 0x0FFF;
-        r = (a & 0xF000) + (data & 0xF000) + (cf << 12) + (r & 0x0FFF);
+        uint32_t rp = cpu_sbc16_bcd(c->a, data, c->p);
+        c->a = (uint16_t)rp;
+        c->p = (uint8_t)(rp >> 16);
     }
-    uint8_t v = (~(a ^ data) & (a ^ r) & 0x8000) ? PF_V : 0;
-    if ((c->p & PF_D) && r <= 0xFFFF) r -= 0x6000;
-    c->p = (uint8_t)((c->p & ~(PF_V | PF_C)) | v | (r > 0xFFFF ? PF_C : 0));
-    c->a = (uint16_t)r;
-    nz16(c, c->a);
 }
 
 FORCE_INLINE void op_cmp8(core_t *c, uint8_t reg, uint8_t data) {
@@ -702,9 +719,8 @@ FORCE_INLINE void op_cpy16(core_t *c, uint16_t v) { op_cmp16(c, c->y, v); }
 
 /* --------------------------------------------------------- execution -- */
 
-/* One function per opcode: the interpreter's switch calls these, and
- * translated code calls the one it needs directly (much less for the
- * compiler to fold than a constant-opcode switch). */
+#ifdef CPU_NATIVE
+/* One function per opcode: translated code calls the one it needs directly. */
 /* 01 */
 FORCE_INLINE int op_01(core_t *c, uint8_t op) {
     cpu65816_t *m = c->m;
@@ -2759,6 +2775,7 @@ FORCE_INLINE int op_DB(core_t *c, uint8_t op) {
     IO(); IO(); IO(); m->stopped = 1;
     return 0;
 }
+#endif /* CPU_NATIVE */
 
 /* 54 44 */
 FORCE_INLINE int op_54(core_t *c, uint8_t op) {
@@ -2793,6 +2810,7 @@ FORCE_INLINE int op_54(core_t *c, uint8_t op) {
     return 0;
 }
 
+#ifdef CPU_NATIVE
 FORCE_INLINE int cpu_exec_op(core_t *c, uint8_t op) {
     switch (op) {
     case 0x00: return op_00(c, op);
@@ -3054,5 +3072,445 @@ FORCE_INLINE int cpu_exec_op(core_t *c, uint8_t op) {
     }
     return 0;
 }
+#else /* !CPU_NATIVE */
+
+FORCE_INLINE uint8_t rmw_op8(core_t *c, unsigned rk, uint8_t v) {
+    switch (rk) {
+    case 0: return op_asl8(c, v);
+    case 1: return op_rol8(c, v);
+    case 2: return op_lsr8(c, v);
+    case 3: return op_ror8(c, v);
+    case 4: return op_tsb8(c, v);
+    case 5: return op_trb8(c, v);
+    case 6: return op_dec8(c, v);
+    default: return op_inc8(c, v);
+    }
+}
+
+FORCE_INLINE uint16_t rmw_op16(core_t *c, unsigned rk, uint16_t v) {
+    switch (rk) {
+    case 0: return op_asl16(c, v);
+    case 1: return op_rol16(c, v);
+    case 2: return op_lsr16(c, v);
+    case 3: return op_ror16(c, v);
+    case 4: return op_tsb16(c, v);
+    case 5: return op_trb16(c, v);
+    case 6: return op_dec16(c, v);
+    default: return op_inc16(c, v);
+    }
+}
+
+/* Compact L1-cache-friendly interpreter dispatch: addressing modes and memory
+ * load/store sequences are shared across opcode families while keeping core_t
+ * strictly register-resident (never address-escaped). */
+FORCE_INLINE int cpu_exec_op(core_t *c, uint8_t op) {
+    uint32_t ea = 0;
+    int w = 0, wr_pen = 0, cond = 0;
+    unsigned k = 0;
+    uint16_t idx = 0, xv = 0, v16 = 0;
+    uint8_t v8 = 0;
+
+    switch (op) {
+    /* ---- Direct Page (dp): 24 opcodes sharing one block ---- */
+    case 0x04: case 0x05: case 0x06: case 0x14:
+    case 0x24: case 0x25: case 0x26: case 0x45: case 0x46:
+    case 0x64: case 0x65: case 0x66: case 0x84: case 0x85: case 0x86:
+    case 0xA4: case 0xA5: case 0xA6: case 0xC4: case 0xC5: case 0xC6:
+    case 0xE4: case 0xE5: case 0xE6: {
+        uint8_t o = fetch8(c);
+        if (c->d & 0xFF) IO();
+        w = 1;
+        ea = (uint16_t)(c->d + o);
+        goto dispatch_ea;
+    }
+
+    /* ---- Direct Page Indexed (dp,X / dp,Y / (dp,X)): 28 opcodes sharing one block ---- */
+    case 0x01: case 0x21: case 0x41: case 0x61:
+    case 0x81: case 0xA1: case 0xC1: case 0xE1:
+    case 0x15: case 0x35: case 0x55: case 0x75:
+    case 0x95: case 0xB5: case 0xD5: case 0xF5:
+    case 0x16: case 0x36: case 0x56: case 0x76: case 0xD6: case 0xF6:
+    case 0x34: case 0x74: case 0x94: case 0x96: case 0xB4: case 0xB6: {
+        uint8_t o = fetch8(c);
+        idx = ((op & 0xDF) == 0x96) ? c->y : c->x;
+        if (c->d & 0xFF) IO();
+        IO();
+        w = 1;
+        ea = (c->e && !(c->d & 0xFF))
+            ? (uint16_t)((c->d & 0xFF00) | ((o + idx) & 0xFF))
+            : (uint16_t)(c->d + o + idx);
+        goto dispatch_ea;
+    }
+
+    /* ---- Absolute (abs): 24 opcodes sharing one block ---- */
+    case 0x0C: case 0x0D: case 0x0E: case 0x1C:
+    case 0x2C: case 0x2D: case 0x2E: case 0x4D: case 0x4E:
+    case 0x6D: case 0x6E: case 0x8C: case 0x8D: case 0x8E: case 0x9C:
+    case 0xAC: case 0xAD: case 0xAE: case 0xCC: case 0xCD: case 0xCE:
+    case 0xEC: case 0xED: case 0xEE:
+        w = 0;
+        ea = ((uint32_t)c->db << 16) | fetch16(c);
+        goto dispatch_ea;
+
+    /* ---- Absolute Indexed (abs,X / abs,Y): 26 opcodes sharing one block ---- */
+    case 0x19: case 0x39: case 0x59: case 0x79:
+    case 0x99: case 0xB9: case 0xD9: case 0xF9:
+    case 0x1D: case 0x3D: case 0x5D: case 0x7D:
+    case 0x9D: case 0xBD: case 0xDD: case 0xFD:
+    case 0x1E: case 0x3E: case 0x5E: case 0x7E: case 0xDE: case 0xFE:
+    case 0x3C: case 0x9E: case 0xBC: case 0xBE: {
+        uint16_t base = fetch16(c);
+        idx = ((op & 0x1F) == 0x19 || op == 0xBE) ? c->y : c->x;
+        wr_pen = ((op & 0xE3) == 0x81) || ((op & 3) == 2 && op != 0xBE);
+        ea = ((((uint32_t)c->db << 16) | base) + idx) & 0xFFFFFF;
+        if (wr_pen || !XF || ((base & 0xFF00) != ((base + idx) & 0xFF00))) IO();
+        w = 0;
+        goto dispatch_ea;
+    }
+
+    /* ---- Indirect DP: (dp), (dp),Y, [dp], [dp],Y ---- */
+    case 0x12: case 0x32: case 0x52: case 0x72:
+    case 0x92: case 0xB2: case 0xD2: case 0xF2:
+    case 0x11: case 0x31: case 0x51: case 0x71:
+    case 0x91: case 0xB1: case 0xD1: case 0xF1:
+    case 0x07: case 0x27: case 0x47: case 0x67:
+    case 0x87: case 0xA7: case 0xC7: case 0xE7:
+    case 0x17: case 0x37: case 0x57: case 0x77:
+    case 0x97: case 0xB7: case 0xD7: case 0xF7: {
+        uint8_t o = fetch8(c);
+        if (c->d & 0xFF) IO();
+        uint16_t dp = (uint16_t)(c->d + o);
+        uint16_t base = rd16(c, dp, 1);
+        w = 0;
+        k = op >> 5;
+        if ((op & 7) == 7) {
+            uint32_t hi = rd8(c, (uint16_t)(dp + 2));
+            ea = base | (hi << 16);
+            if (op & 0x10) ea = (ea + c->y) & 0xFFFFFF;
+        } else if ((op & 7) == 1) {
+            if (op == 0x91 || !XF || ((base & 0xFF00) != ((base + c->y) & 0xFF00))) IO();
+            ea = ((((uint32_t)c->db << 16) | base) + c->y) & 0xFFFFFF;
+        } else {
+            ea = ((uint32_t)c->db << 16) | base;
+        }
+        goto mem_m;
+    }
+
+    /* ---- Long & Long,X ---- */
+    case 0x0F: case 0x2F: case 0x4F: case 0x6F:
+    case 0x8F: case 0xAF: case 0xCF: case 0xEF:
+    case 0x1F: case 0x3F: case 0x5F: case 0x7F:
+    case 0x9F: case 0xBF: case 0xDF: case 0xFF:
+        w = 0;
+        k = op >> 5;
+        ea = fetch24(c);
+        if (op & 0x10) ea = (ea + c->x) & 0xFFFFFF;
+        goto mem_m;
+
+    /* ---- Stack-relative: sr,S and (sr,S),Y ---- */
+    case 0x03: case 0x23: case 0x43: case 0x63:
+    case 0x83: case 0xA3: case 0xC3: case 0xE3:
+    case 0x13: case 0x33: case 0x53: case 0x73:
+    case 0x93: case 0xB3: case 0xD3: case 0xF3: {
+        uint8_t o = fetch8(c);
+        IO();
+        uint16_t sp = (uint16_t)(c->s + o);
+        k = op >> 5;
+        if (!(op & 0x10)) {
+            w = 1;
+            ea = sp;
+        } else {
+            uint16_t base = rd16(c, sp, 1);
+            IO();
+            w = 0;
+            ea = ((((uint32_t)c->db << 16) | base) + c->y) & 0xFFFFFF;
+        }
+        goto mem_m;
+    }
+
+    /* ---- Group-1 M-width immediates + BIT #imm ---- */
+    case 0x09: case 0x29: case 0x49: case 0x69:
+    case 0xA9: case 0xC9: case 0xE9:
+        k = op >> 5;
+        if (MF) { v8 = fetch8(c); goto alu_m8; }
+        v16 = fetch16(c);
+        goto alu_m16;
+    case 0x89:
+        if (MF) {
+            uint8_t v = fetch8(c);
+            c->p = (uint8_t)((c->p & ~PF_Z) | (((c->a & 0xFF) & v) ? 0 : PF_Z));
+        } else {
+            uint16_t v = fetch16(c);
+            c->p = (uint8_t)((c->p & ~PF_Z) | ((c->a & v) ? 0 : PF_Z));
+        }
+        return 0;
+
+    /* ---- Accumulator RMW ---- */
+    case 0x0A: case 0x2A: case 0x4A: case 0x6A: case 0x1A: case 0x3A:
+        k = (op & 0x10) ? (op == 0x1A ? 7u : 6u) : (unsigned)(op >> 5);
+        IO();
+        if (MF) c->a = (uint16_t)((c->a & 0xFF00) | rmw_op8(c, k, (uint8_t)c->a));
+        else c->a = rmw_op16(c, k, c->a);
+        return 0;
+
+    /* ---- X-width immediates ---- */
+    case 0xA0: case 0xA2: case 0xC0: case 0xE0:
+        k = (op == 0xA0) ? 0u : (op == 0xA2) ? 1u : (op == 0xC0) ? 2u : 3u;
+        if (XF) { v8 = fetch8(c); goto alu_x8; }
+        v16 = fetch16(c);
+        goto alu_x16;
+
+    /* ---- Branches ---- */
+    case 0x10: cond = !(c->p & PF_N); goto do_branch;
+    case 0x30: cond = (c->p & PF_N) != 0; goto do_branch;
+    case 0x50: cond = !(c->p & PF_V); goto do_branch;
+    case 0x70: cond = (c->p & PF_V) != 0; goto do_branch;
+    case 0x90: cond = !(c->p & PF_C); goto do_branch;
+    case 0xB0: cond = (c->p & PF_C) != 0; goto do_branch;
+    case 0xD0: cond = !(c->p & PF_Z); goto do_branch;
+    case 0xF0: cond = (c->p & PF_Z) != 0; goto do_branch;
+    case 0x80: cond = 1; goto do_branch;
+
+    /* ---- Jumps / calls / returns ---- */
+    case 0x4C: case 0x7C: case 0x20: case 0x22: {
+        uint16_t t = fetch16(c);
+        if (op == 0x4C) { c->pc = t; return 0; }
+        if (op == 0x7C) { IO(); c->pc = rd16(c, ((uint32_t)c->pb << 16) | (uint16_t)(t + c->x), 1); return 0; }
+        if (op == 0x20) { IO(); push16(c, (uint16_t)(c->pc - 1)); c->pc = t; return 0; }
+        push8n(c, c->pb);
+        IO();
+        {
+            uint8_t bk = fetch8(c);
+            v16 = (uint16_t)(c->pc - 1);
+            c->pc = t;
+            c->pb = bk;
+            goto do_push16n;
+        }
+    }
+    case 0x5C: { uint32_t t = fetch24(c); c->pc = (uint16_t)t; c->pb = (uint8_t)(t >> 16); return 0; }
+    case 0x60: IO(); IO(); c->pc = (uint16_t)(pull16(c) + 1); IO(); return 0;
+    case 0x6B: case 0x2B:
+        IO(); IO();
+        v16 = pull16n(c);
+        if (op == 0x2B) { c->d = v16; nz16(c, v16); }
+        else { c->pc = (uint16_t)(v16 + 1); c->pb = pull8n(c); }
+        fix_s_e(c);
+        return 0;
+
+    /* ---- Stack (shared push/pull tails) ---- */
+    case 0x48: if (MF) { v8 = (uint8_t)c->a; goto do_push8; } v16 = c->a; goto do_push16;
+    case 0xDA: if (XF) { v8 = (uint8_t)c->x; goto do_push8; } v16 = c->x; goto do_push16;
+    case 0x5A: if (XF) { v8 = (uint8_t)c->y; goto do_push8; } v16 = c->y; goto do_push16;
+    case 0x08: v8 = c->p;  goto do_push8;
+    case 0x8B: v8 = c->db; goto do_push8;
+    case 0x4B: v8 = c->pb; goto do_push8;
+
+    case 0x68: case 0xFA: case 0x7A: case 0x28: case 0xAB: {
+        IO(); IO();
+        if (op == 0xAB) {
+            c->db = pull8n(c);
+            nz8(c, c->db);
+            fix_s_e(c);
+            return 0;
+        }
+        if (op == 0x28 || ((op == 0x68) ? (MF != 0) : (XF != 0))) {
+            v8 = pull8(c);
+            if (op == 0x28) { c->p = v8; p_changed(c); return 0; }
+            nz8(c, v8);
+            if (op == 0x68) c->a = (uint16_t)((c->a & 0xFF00) | v8);
+            else if (op == 0xFA) c->x = v8;
+            else c->y = v8;
+        } else {
+            v16 = pull16(c);
+            nz16(c, v16);
+            if (op == 0x68) c->a = v16;
+            else if (op == 0xFA) c->x = v16;
+            else c->y = v16;
+        }
+        return 0;
+    }
+    case 0x0B: IO(); v16 = c->d; goto do_push16n;
+
+    /* ---- Register transfers / inc / dec / XBA ---- */
+    case 0xE8: IO(); if (XF) { c->x = (c->x + 1) & 0xFF; nz8(c, (uint8_t)c->x); } else { c->x++; nz16(c, c->x); } return 0;
+    case 0xC8: IO(); if (XF) { c->y = (c->y + 1) & 0xFF; nz8(c, (uint8_t)c->y); } else { c->y++; nz16(c, c->y); } return 0;
+    case 0xCA: IO(); if (XF) { c->x = (c->x - 1) & 0xFF; nz8(c, (uint8_t)c->x); } else { c->x--; nz16(c, c->x); } return 0;
+    case 0x88: IO(); if (XF) { c->y = (c->y - 1) & 0xFF; nz8(c, (uint8_t)c->y); } else { c->y--; nz16(c, c->y); } return 0;
+    case 0xAA: IO(); if (XF) { c->x = c->a & 0xFF; nz8(c, (uint8_t)c->x); } else { c->x = c->a; nz16(c, c->x); } return 0;
+    case 0xA8: IO(); if (XF) { c->y = c->a & 0xFF; nz8(c, (uint8_t)c->y); } else { c->y = c->a; nz16(c, c->y); } return 0;
+    case 0x8A: IO(); if (MF) { c->a = (uint16_t)((c->a & 0xFF00) | (c->x & 0xFF)); nz8(c, (uint8_t)c->a); } else { c->a = c->x; nz16(c, c->a); } return 0;
+    case 0x98: IO(); if (MF) { c->a = (uint16_t)((c->a & 0xFF00) | (c->y & 0xFF)); nz8(c, (uint8_t)c->a); } else { c->a = c->y; nz16(c, c->a); } return 0;
+    case 0x9B: IO(); if (XF) { c->y = c->x & 0xFF; nz8(c, (uint8_t)c->y); } else { c->y = c->x; nz16(c, c->y); } return 0;
+    case 0xBB: IO(); if (XF) { c->x = c->y & 0xFF; nz8(c, (uint8_t)c->x); } else { c->x = c->y; nz16(c, c->x); } return 0;
+    case 0x9A: IO(); c->s = c->e ? (uint16_t)(0x0100 | (c->x & 0xFF)) : c->x; return 0;
+    case 0xBA: IO(); if (XF) { c->x = c->s & 0xFF; nz8(c, (uint8_t)c->x); } else { c->x = c->s; nz16(c, c->x); } return 0;
+    case 0x1B: IO(); c->s = c->e ? (uint16_t)(0x0100 | (c->a & 0xFF)) : c->a; return 0;
+    case 0x3B: IO(); c->a = c->s; nz16(c, c->a); return 0;
+    case 0x5B: IO(); c->d = c->a; nz16(c, c->d); return 0;
+    case 0x7B: IO(); c->a = c->d; nz16(c, c->a); return 0;
+    case 0xEB: IO(); IO(); c->a = (uint16_t)((c->a >> 8) | (c->a << 8)); nz8(c, (uint8_t)c->a); return 0;
+
+    /* ---- Flags ---- */
+    case 0x18: IO(); c->p &= (uint8_t)~PF_C; return 0;
+    case 0x38: IO(); c->p |= PF_C; return 0;
+    case 0x58: IO(); c->p &= (uint8_t)~PF_I; return 0;
+    case 0x78: IO(); c->p |= PF_I; return 0;
+    case 0xB8: IO(); c->p &= (uint8_t)~PF_V; return 0;
+    case 0xD8: IO(); c->p &= (uint8_t)~PF_D; return 0;
+    case 0xF8: IO(); c->p |= PF_D; return 0;
+    case 0xC2: { uint8_t v = fetch8(c); IO(); c->p &= (uint8_t)~v; p_changed(c); return 0; }
+    case 0xE2: { uint8_t v = fetch8(c); IO(); c->p |= v; p_changed(c); return 0; }
+
+    /* ---- Cold / system / block move opcodes ---- */
+    case 0xEA: IO(); return 0;
+    case 0x00: case 0x02: case 0x40: case 0x42: case 0x44: case 0x54:
+    case 0x62: case 0x6C: case 0x82: case 0xCB: case 0xD4: case 0xDB:
+    case 0xDC: case 0xF4: case 0xFB: case 0xFC:
+        core_store(c, c->m);
+        cpu_do_cold_op(c->m, c->until, op);
+        core_load(c, c->m, c->until);
+        return 0;
+    }
+    return 0;
+
+dispatch_ea:
+    if ((op & 3) == 1) {
+        if ((op & 0x1F) == 0x01) {
+            ea = ((uint32_t)c->db << 16) | rd16(c, ea, 1);
+            w = 0;
+        }
+        k = op >> 5;
+        goto mem_m;
+    }
+    if ((op & 3) == 2) {
+        if (op == 0x9E) { k = 9; goto mem_m; }
+        if ((op & 0xE0) == 0x80) { xv = c->x; goto st_x; }
+        if ((op & 0xE0) == 0xA0) { k = 1; goto mem_x; }
+        goto rmw_m;
+    }
+    if (op < 0x20) goto rmw_m;
+    if (op < 0x40) { k = 8; goto mem_m; }
+    if (op < 0x80 || op == 0x9C) { k = 9; goto mem_m; }
+    if (op < 0xA0) { xv = c->y; goto st_x; }
+    k = (op < 0xC0) ? 0u : (op < 0xE0) ? 2u : 3u;
+    goto mem_x;
+
+do_push8:
+    IO();
+    push8(c, v8);
+    return 0;
+
+do_push16:
+    IO();
+    push16(c, v16);
+    return 0;
+
+do_push16n:
+    push16n(c, v16);
+    fix_s_e(c);
+    return 0;
+
+mem_m:
+    if (k == 4) {
+        if (MF) wr8(c, ea, (uint8_t)c->a);
+        else wr16(c, ea, c->a, w);
+        return 0;
+    }
+    if (k == 9) {
+        if (MF) wr8(c, ea, 0);
+        else wr16(c, ea, 0, w);
+        return 0;
+    }
+    if (MF) {
+        v8 = rd8(c, ea);
+alu_m8:
+        switch (k) {
+        case 0: op_ora8(c, v8); break;
+        case 1: op_and8(c, v8); break;
+        case 2: op_eor8(c, v8); break;
+        case 3: op_adc8(c, v8); break;
+        case 5: op_lda8(c, v8); break;
+        case 6: op_cmpa8(c, v8); break;
+        case 7: op_sbc8(c, v8); break;
+        default: op_bit8(c, v8); break;
+        }
+        return 0;
+    } else {
+        v16 = rd16(c, ea, w);
+alu_m16:
+        switch (k) {
+        case 0: op_ora16(c, v16); break;
+        case 1: op_and16(c, v16); break;
+        case 2: op_eor16(c, v16); break;
+        case 3: op_adc16(c, v16); break;
+        case 5: op_lda16(c, v16); break;
+        case 6: op_cmpa16(c, v16); break;
+        case 7: op_sbc16(c, v16); break;
+        default: op_bit16(c, v16); break;
+        }
+        return 0;
+    }
+
+rmw_m:
+    k = (op & 2) ? (unsigned)(op >> 5) : ((op & 0x10) ? 5u : 4u);
+    if (MF) {
+        uint8_t rv = rd8(c, ea);
+        IO();
+        wr8(c, ea, rmw_op8(c, k, rv));
+    } else {
+        uint16_t rv = rd16(c, ea, w);
+        IO();
+        wr16_rmw(c, ea, rmw_op16(c, k, rv), w);
+    }
+    return 0;
+
+mem_x:
+    if (XF) {
+        v8 = rd8(c, ea);
+alu_x8:
+        switch (k) {
+        case 0: op_ldy8(c, v8); break;
+        case 1: op_ldx8(c, v8); break;
+        case 2: op_cpy8(c, v8); break;
+        default: op_cpx8(c, v8); break;
+        }
+    } else {
+        v16 = rd16(c, ea, w);
+alu_x16:
+        switch (k) {
+        case 0: op_ldy16(c, v16); break;
+        case 1: op_ldx16(c, v16); break;
+        case 2: op_cpy16(c, v16); break;
+        default: op_cpx16(c, v16); break;
+        }
+    }
+    return 0;
+
+st_x:
+    if (XF) wr8(c, ea, (uint8_t)xv);
+    else wr16(c, ea, xv, w);
+    return 0;
+
+do_branch: {
+    int8_t r = (int8_t)fetch8(c);
+    if (cond) {
+        uint16_t npc = (uint16_t)(c->pc + r);
+        IO();
+        if (__builtin_expect(c->e && ((npc ^ c->pc) & 0xFF00), 0)) IO();
+        if (r < 0 && r >= -10) {
+            cpu65816_t *m = c->m;
+            m->pb = c->pb; m->d = c->d; m->db = c->db; m->p = c->p;
+            if (cpu_branch_idle(m, c->budget, npc, (uint16_t)(c->pc - 2))) {
+                c->pc = npc;
+                if (c->budget > 0) c->budget = 0;
+                return 1;
+            }
+        }
+        c->pc = npc;
+    }
+    return 0;
+}
+}
+#endif /* !CPU_NATIVE */
 
 #endif

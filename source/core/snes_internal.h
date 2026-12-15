@@ -132,6 +132,12 @@ struct snes {
 
     /* Debug: called for every PPU register write (host tools only). */
     void (*ppu_write_hook)(snes_t *s, int line, int dot, uint8_t reg, uint8_t v);
+
+    /* Per-frame hardware GPU band summary (value-only, rebuilt every frame). */
+    int             gpu_can;
+    int             gpu_vis_lines;
+    int             gpu_nbands;
+    snes_gpu_band_t gpu_bands[SNES_GPU_MAX_BANDS];
 };
 
 /* Render log entries (snes.c, ws.c). */

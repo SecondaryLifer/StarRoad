@@ -5,10 +5,10 @@
  * width specialization, backward dead-flag elimination, direct SA-1 I-RAM /
  * BW-RAM / ROM fast paths, and in-native JSR/JSL/RTS/RTL dispatch.
  *
- * Dual-tier layout:
- *   NAT_TIER_FULL (1)  full translation (~95% SA-1 coverage; fits New 3DS L2)
- *   NAT_TIER_HOT  (2)  compact hot-loop tier (~70% SA-1 / >98% heavy coverage
- *                      in <64 KB contiguous .text for Old 3DS 16 KB L1i)
+ * Dual-tier layout (assembled ROM-free from third_party/disassembly):
+ *   NAT_TIER_FULL (1)  full translation (~96% SA-1 coverage; fits New 3DS L2)
+ *   NAT_TIER_HOT  (2)  hot-trace & call-locality packed tier (~87% overall /
+ *                      >97% Peach intro & heavy coverage for Old 3DS 16 KB L1i)
  *
  * Contract with the interpreter (cpu65816.c): a bank function is called
  * with the CPU state stored in cpu65816_t (core_store'd) and returns:

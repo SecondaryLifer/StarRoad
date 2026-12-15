@@ -16,10 +16,12 @@
 #   make NO_NATIVE=1  # full build without generated SA-1 AOT C code
 #   make 3dsx       # just the .3dsx (skip .cia)
 #   make cia        # package .cia (assumes .elf and .smdh exist)
-#   make native     # (re)generate source/game/generated/sa1_native.c
+#   make native     # (re)generate source/game/generated/sa1_native.c from the
+#                   # disassembly + tools/sa1_hot_pcs.txt (no ROM needed)
 #   make assets     # re-extract assets only
 #   make transpile  # legacy: regenerate C from disassembly (not linked)
-#   make dist       # ROM-free public .3dsx + .cia zip (passes check_no_rom.py)
+#   make dist       # ROM-free public .3dsx + .cia zip, with translated SA-1
+#                   # code (passes check_no_rom.py)
 #   make clean      # remove all build artefacts
 #---------------------------------------------------------------------------------
 
@@ -95,7 +97,12 @@ PROF_DIR     := $(TOPDIR)/.cache/prof
 PROF_BASE    := $(PROF_DIR)/menu_full.txt $(PROF_DIR)/newgame.txt $(PROF_DIR)/attract_full.txt $(PROF_DIR)/attract.txt
 PROF_FILES    = $(PROF_BASE) $(wildcard $(PROF_DIR)/heavy.txt)
 NATIVE_OUT   := $(GENDIR)/sa1_native.c
-NATIVE_FLAGS ?= --coverage 0.92 --hot-coverage 0.72
+NATIVE_ASM   := $(DISASM)/SMRPG/Routine_Macros_SMRPG.asm
+# Tracked, ROM-free PC histogram (addresses and execution weights only),
+# merged from the .cache/prof/ profiles. sa1_native.c is assembled from the
+# public disassembly, so neither the ROM nor .cache/prof/ is needed here.
+NATIVE_PCS   := $(TOPDIR)/tools/sa1_hot_pcs.txt
+NATIVE_FLAGS ?= --coverage 0.92 --hot-coverage 0.75
 
 ifeq ($(STUB_CORE)_$(NO_NATIVE),0_0)
   NATIVE_PREREQ := native
@@ -119,10 +126,14 @@ assets:
 
 native: $(NATIVE_OUT)
 
-$(NATIVE_OUT): $(ROM) $(TOPDIR)/tools/nativize.py | $(PROF_BASE)
+$(NATIVE_OUT): $(NATIVE_ASM) $(TOPDIR)/tools/nativize.py $(NATIVE_PCS)
+	@if [ ! -f "$(NATIVE_ASM)" ]; then \
+	    echo "error: $(NATIVE_ASM) not found. Run 'git submodule update --init'." 1>&2; \
+	    exit 1; \
+	fi
 	@mkdir -p $(GENDIR)
-	@echo "[native] $(ROM) -> $(NATIVE_OUT) ($(NATIVE_FLAGS))"
-	@$(PYTHON) $(TOPDIR)/tools/nativize.py --rom $(ROM) --out $(NATIVE_OUT) $(NATIVE_FLAGS) $(PROF_FILES)
+	@echo "[native] disassembly -> $(NATIVE_OUT) ($(NATIVE_FLAGS))"
+	@$(PYTHON) $(TOPDIR)/tools/nativize.py --asm $(NATIVE_ASM) --out $(NATIVE_OUT) $(NATIVE_FLAGS) $(NATIVE_PCS)
 
 prof: $(PROF_BASE)
 
@@ -197,7 +208,7 @@ $(TARGET).cia: $(TARGET).elf $(TARGET).smdh $(BANNER_BIN) $(RSF)
 	    exit 1; }
 	@echo "[makerom] -> $@"
 	@makerom -f cia -o $@ -elf $(TARGET).elf -rsf $(RSF) -DAPP_ROMFS=./$(ROMFS)/ \
-	    -major 0 -minor 1 -micro 0 \
+	    -major 0 -minor 2 -micro 0 \
 	    -icon $(TARGET).smdh -banner $(BANNER_BIN)
 
 #---------------------------------------------------------------------------------
@@ -205,16 +216,16 @@ $(TARGET).cia: $(TARGET).elf $(TARGET).smdh $(BANNER_BIN) $(RSF)
 # sdmc:/3ds/StarRoad/ (source/platform/romload.c).
 #---------------------------------------------------------------------------------
 DIST_DIR  := $(TOPDIR)/dist
-DIST_NAME ?= StarRoad-test-$(shell date +%Y%m%d)
+DIST_NAME ?= StarRoad-0.2.0
 
-dist:
-	@echo "[dist] building ROM-free public distribution (NO_NATIVE=1)"
+dist: native
+	@echo "[dist] building ROM-free public distribution"
 	@rm -f $(TARGET).3dsx $(TARGET).cia $(TARGET).smdh $(TARGET).elf
 	@rm -rf $(DIST_DIR)/romfs && mkdir -p $(DIST_DIR)/romfs
 	@echo "Put your own Super Mario RPG (USA) ROM in sdmc:/3ds/StarRoad/" > $(DIST_DIR)/romfs/README.txt
-	@$(MAKE) --no-print-directory ROMFS=dist/romfs NO_NATIVE=1 xcompile
-	@$(MAKE) --no-print-directory ROMFS=dist/romfs NO_NATIVE=1 cia
-	@$(PYTHON) tools/check_no_rom.py $(ROM) $(TARGET).elf $(TARGET).3dsx $(TARGET).cia $(DIST_DIR)/romfs
+	@$(MAKE) --no-print-directory ROMFS=dist/romfs xcompile
+	@$(MAKE) --no-print-directory ROMFS=dist/romfs cia
+	@$(PYTHON) tools/check_no_rom.py $(ROM) $(TARGET).elf $(TARGET).3dsx $(TARGET).cia $(DIST_DIR)/romfs $(NATIVE_OUT)
 	@rm -rf $(DIST_DIR)/$(DIST_NAME) && mkdir -p $(DIST_DIR)/$(DIST_NAME)
 	@cp $(TARGET).cia $(TARGET).3dsx $(DIST_DIR)/$(DIST_NAME)/
 	@cp docs/TESTING.md $(DIST_DIR)/$(DIST_NAME)/README.txt

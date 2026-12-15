@@ -32,8 +32,9 @@ Full instructions: [the player readme](docs/TESTING.md).
 
 ## Features
 
-- 60 fps on the New 3DS family; full game speed on the original 3DS and 2DS, drawing
-  about every other frame
+- Hardware 3DS GPU drawing: 60 fps on the New 3DS family, and up to 60 fps in normal
+  play on the original 3DS and 2DS (Mode 7 scenes like the title screen and world map
+  draw on the CPU at about 30 fps)
 - Widescreen for walking around (experimental): more of the room on the wide top
   screen, while battles and menus stay 4:3
 - 4:3, Stretch or 1:1 picture, and an FPS counter if you want one
@@ -46,8 +47,8 @@ Full instructions: [the player readme](docs/TESTING.md).
     tap someone to see their full stats
   - **Items**: your items and spare equipment
   - **States**: tap twice to save or load a slot
-  - **Options**: picture, widescreen, frame skip, fast-forward and more
-  - **Info**: console, speed and frame numbers (handy for bug reports)
+  - **Options**: picture, widescreen, renderer, frame skip, fast-forward and more
+  - **Info**: console, renderer, speed and frame numbers (handy for bug reports)
 
 ## Controls
 
@@ -62,10 +63,11 @@ Full instructions: [the player readme](docs/TESTING.md).
 
 ## Status
 
-Star Road plays from the intro through the field, menus and battles, and has been
-tested a lot in the Azahar emulator in both New 3DS and Old 3DS modes. It hasn't had
-much time on real consoles yet, so expect the original 3DS in particular to need some
-tuning. Bug reports are very welcome.
+Star Road plays from the intro through the field, menus and battles. Release 0.2.0
+moves normal drawing onto the 3DS GPU, includes the translated SA-1 code in the
+ROM-free download, and shrinks the core for the original 3DS's small CPU cache after
+the first real-hardware reports on 0.1.0. Real-console testing is still young, so bug
+reports (especially from Old 3DS and 2DS) remain very welcome.
 
 ## Layout
 

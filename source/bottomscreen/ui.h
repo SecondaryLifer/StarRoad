@@ -23,6 +23,8 @@ typedef struct {
     const char *render_mode;  /* where the PPU runs */
     float    worker_ms;       /* render worker ms per drawn frame */
     float    drawn_pct;       /* emulated frames that were drawn, % */
+    float    speed_pct;       /* actual emulation speed %, 100 = real time */
+    bool     gpu_active;      /* true when PICA200 GPU PPU rendered the picture */
     bool     fast_forward;
     bool     native_available;
     bool     native_active;

@@ -18,13 +18,28 @@ Translates hot SA-1 routines from ROM banks C0-FF into dual-tier basic-block C:
        for Old 3DS's 16 KB L1 instruction cache (no L2 cache).
 
 Usage:
-    tools/nativize.py --rom user/smrpg.sfc --out source/game/generated/sa1_native.c \\
-        [--coverage 0.92] [--hot-coverage 0.62] hist.txt [hist.txt ...]
+    tools/nativize.py --asm third_party/disassembly/SMRPG/Routine_Macros_SMRPG.asm \\
+        --out source/game/generated/sa1_native.c \\
+        [--coverage 0.92] [--hot-coverage 0.75] tools/sa1_hot_pcs.txt
 """
 import argparse
 import collections
-import hashlib
+import heapq
+from pathlib import Path
+import re
 import sys
+
+# Canonical No-Intro "Super Mario RPG - Legend of the Seven Stars (USA)" constants
+# verified at runtime by cpu_native_init() before installing translated SA-1 hooks.
+USA_ROM_SIZE = 0x400000
+USA_ROM_FNV1A = 0x580C3843
+COV_SCALE = 1_000_000_000
+
+VALID_NONE = 0
+VALID_OPER = 1
+VALID_DW = 2
+VALID_OP = 3
+VALID_DATA = 4
 
 # --------------------------------------------------------- 65c816 tables --
 
@@ -267,7 +282,7 @@ def all_static_targets(bank, pc16, op, operand, mx):
     return [(bank, nxt, mx)]
 
 
-def may_be_idle_loop(rom, bank, target_pc, branch_pc, mx):
+def may_be_idle_loop(rom, bank, target_pc, branch_pc, mx, valid=None):
     """Static conservative check of cpu_idle_loop() on [target_pc, branch_pc)."""
     pc = target_pc
     steps = 0
@@ -276,6 +291,8 @@ def may_be_idle_loop(rom, bank, target_pc, branch_pc, mx):
         if (pc & 0xFFF) > 0xFFC:
             return False
         off = ((bank - 0xC0) << 16) | pc
+        if valid is not None and not valid[off]:
+            return False
         op = rom[off]
         if op not in IDLE_ALLOWED_OPS:
             return False
@@ -492,11 +509,9 @@ def emit_mem_read(lines, dst, am, operand, width_bytes, xf, rom, max_rom_bank, l
         if 0xC0 <= bk <= max_rom_bank and ((a24 - 0xC00000) + width_bytes <= ((max_rom_bank - 0xBF) << 16)):
             roff = a24 - 0xC00000
             if b8:
-                val = rom[roff]
-                lines.append("    budget -= 2; %s = 0x%02Xu; mdr = 0x%02Xu;" % (dst, val, val))
+                lines.append("    budget -= 2; %s = cpu_native_rom[0x%06Xu]; mdr = %s;" % (dst, roff, dst))
             else:
-                val = rom[roff] | (rom[roff + 1] << 8)
-                lines.append("    budget -= 4; %s = 0x%04Xu; mdr = 0x%02Xu;" % (dst, val, rom[roff + 1]))
+                lines.append("    budget -= 4; memcpy(&%s, cpu_native_rom + 0x%06Xu, 2); mdr = (uint8_t)(%s >> 8);" % (dst, roff, dst))
             return
         if 0x40 <= bk <= 0x4F:
             lines.append("    %s(%s, 0x%06Xu);" % ("NAT_BW_RD8" if b8 else "NAT_BW_RD16", dst, a24))
@@ -897,7 +912,21 @@ def emit_goto_or_exit(lbl_prefix, bank, pc16, mx, local_leaders, all_leaders, co
     return "pb = 0x%02Xu; pc = 0x%04Xu; goto nat_step_exit;" % (bank, pc16)
 
 
-def emit_insn(lines, lbl_prefix, rom, max_rom_bank, bank, pc16, mx, op, operand, live_out, is_last, local_leaders, all_leaders, local_dyn_mxs, cold_leaders=None):
+def read_jump_table(rom, valid, bank, p16):
+    """Returns sorted 16-bit targets from a ROM jump table at (bank, p16)."""
+    rom_base = (bank - 0xC0) << 16
+    tgts = set()
+    for k in range(64):
+        o0 = rom_base + ((p16 + 2 * k) & 0xFFFF)
+        o1 = rom_base + ((p16 + 2 * k + 1) & 0xFFFF)
+        if valid is not None:
+            if valid[o0] != VALID_DW or valid[o1] != VALID_DW:
+                break
+        tgts.add(rom[o0] | (rom[o1] << 8))
+    return sorted(tgts)
+
+
+def emit_insn(lines, lbl_prefix, rom, max_rom_bank, bank, pc16, mx, op, operand, live_out, is_last, local_leaders, all_leaders, local_dyn_mxs, cold_leaders=None, valid=None):
     """Emits cycle-exact C statements for one 65c816 instruction on SA-1."""
     mf = 1 if (mx & 2) else 0
     xf = 1 if (mx & 1) else 0
@@ -1334,7 +1363,7 @@ def emit_insn(lines, lbl_prefix, rom, max_rom_bank, bank, pc16, mx, op, operand,
     if op in BRANCH:
         rel = operand[0] - 256 if operand[0] >= 128 else operand[0]
         tgt = (nxt + rel) & 0xFFFF
-        idle_chk = (-10 <= rel < 0) and may_be_idle_loop(rom, bank, tgt, pc16, mx)
+        idle_chk = (-10 <= rel < 0) and may_be_idle_loop(rom, bank, tgt, pc16, mx, valid)
         if op == 0x80:  # BRA
             lines.append("    budget -= %d; mdr = 0x%02Xu;" % (sc + 2, last_fetch))
             if idle_chk:
@@ -1388,11 +1417,7 @@ def emit_insn(lines, lbl_prefix, rom, max_rom_bank, bank, pc16, mx, op, operand,
         lines.append("      uint8_t lo_ = cpu_native_rom[0x%06Xu + ptr_];" % rom_base)
         lines.append("      uint8_t hi_ = cpu_native_rom[0x%06Xu + (uint16_t)(ptr_ + 1u)];" % rom_base)
         lines.append("      pc = (uint16_t)(lo_ | ((uint16_t)hi_ << 8)); mdr = hi_; }")
-        jt_tgts = sorted({
-            rom[rom_base + ((p16 + 2 * k) & 0xFFFF)] |
-            (rom[rom_base + ((p16 + 2 * k + 1) & 0xFFFF)] << 8)
-            for k in range(64)
-        })
+        jt_tgts = read_jump_table(rom, valid, bank, p16)
         jt_local = [t for t in jt_tgts if (bank, t, mx) in local_leaders]
         if 1 <= len(jt_local) <= 32:
             lines.append("    switch (pc) {")
@@ -1427,11 +1452,7 @@ def emit_insn(lines, lbl_prefix, rom, max_rom_bank, bank, pc16, mx, op, operand,
         lines.append("      uint8_t lo_ = cpu_native_rom[0x%06Xu + ptr_];" % rom_base)
         lines.append("      uint8_t hi_ = cpu_native_rom[0x%06Xu + (uint16_t)(ptr_ + 1u)];" % rom_base)
         lines.append("      pc = (uint16_t)(lo_ | ((uint16_t)hi_ << 8)); mdr = hi_; }")
-        jt_tgts = sorted({
-            rom[rom_base + ((p16 + 2 * k) & 0xFFFF)] |
-            (rom[rom_base + ((p16 + 2 * k + 1) & 0xFFFF)] << 8)
-            for k in range(64)
-        })
+        jt_tgts = read_jump_table(rom, valid, bank, p16)
         jt_local = [t for t in jt_tgts if (bank, t, mx) in local_leaders]
         if 1 <= len(jt_local) <= 32:
             lines.append("    switch (pc) {")
@@ -1471,43 +1492,758 @@ def emit_insn(lines, lbl_prefix, rom, max_rom_bank, bank, pc16, mx, op, operand,
     raise ValueError("Unhandled opcode 0x%02X" % op)
 
 
+# --------------------------------------- 65c816 disassembly assembler ----
+
+ASM_STRUCT_OFFS = {
+    "Parameters": 0,
+    "Destination": 1,
+    "SourceLo": 2,
+    "SourceHi": 3,
+    "SourceBank": 4,
+    "SizeLo": 5,
+    "SizeHi": 6,
+    "IndirectSourceLo": 5,
+    "IndirectSourceHi": 6,
+    "IndirectSourceBank": 7,
+    "TableSourceLo": 8,
+    "TableSourceHi": 9,
+    "LineCount": 10,
+}
+
+ASM_OPCODES = {}
+for _base, _mnem in [
+    (0x00, "ORA"), (0x20, "AND"), (0x40, "EOR"), (0x60, "ADC"),
+    (0x80, "STA"), (0xA0, "LDA"), (0xC0, "CMP"), (0xE0, "SBC"),
+]:
+    for _off, _am in [
+        (0x01, "indx"), (0x03, "sr"), (0x05, "dp"), (0x07, "indl"),
+        (0x09, "imm"), (0x0D, "abs"), (0x0F, "long"), (0x11, "indy"),
+        (0x12, "ind"), (0x13, "sriy"), (0x15, "dpix"), (0x17, "indly"),
+        (0x19, "absy"), (0x1D, "absx"), (0x1F, "longx"),
+    ]:
+        if _mnem == "STA" and _am == "imm":
+            continue
+        ASM_OPCODES[(_mnem, _am)] = _base | _off
+
+for _mnem, _ops in [
+    ("ASL", (0x0A, 0x06, 0x0E, 0x16, 0x1E)),
+    ("ROL", (0x2A, 0x26, 0x2E, 0x36, 0x3E)),
+    ("LSR", (0x4A, 0x46, 0x4E, 0x56, 0x5E)),
+    ("ROR", (0x6A, 0x66, 0x6E, 0x76, 0x7E)),
+    ("DEC", (0x3A, 0xC6, 0xCE, 0xD6, 0xDE)),
+    ("INC", (0x1A, 0xE6, 0xEE, 0xF6, 0xFE)),
+]:
+    for _am, _op in zip(("imp", "dp", "abs", "dpix", "absx"), _ops):
+        ASM_OPCODES[(_mnem, _am)] = _op
+
+for (_mnem, _am), _op in [
+    (("TSB", "dp"), 0x04), (("TSB", "abs"), 0x0C),
+    (("TRB", "dp"), 0x14), (("TRB", "abs"), 0x1C),
+    (("BIT", "imm"), 0x89), (("BIT", "dp"), 0x24), (("BIT", "abs"), 0x2C),
+    (("BIT", "dpix"), 0x34), (("BIT", "absx"), 0x3C),
+    (("STZ", "dp"), 0x64), (("STZ", "dpix"), 0x74),
+    (("STZ", "abs"), 0x9C), (("STZ", "absx"), 0x9E),
+    (("LDX", "imm"), 0xA2), (("LDX", "dp"), 0xA6), (("LDX", "abs"), 0xAE),
+    (("LDX", "dpiy"), 0xB6), (("LDX", "absy"), 0xBE),
+    (("LDY", "imm"), 0xA0), (("LDY", "dp"), 0xA4), (("LDY", "abs"), 0xAC),
+    (("LDY", "dpix"), 0xB4), (("LDY", "absx"), 0xBC),
+    (("STX", "dp"), 0x86), (("STX", "abs"), 0x8E), (("STX", "dpiy"), 0x96),
+    (("STY", "dp"), 0x84), (("STY", "abs"), 0x8C), (("STY", "dpix"), 0x94),
+    (("CPX", "imm"), 0xE0), (("CPX", "dp"), 0xE4), (("CPX", "abs"), 0xEC),
+    (("CPY", "imm"), 0xC0), (("CPY", "dp"), 0xC4), (("CPY", "abs"), 0xCC),
+    (("BPL", "rel8"), 0x10), (("BMI", "rel8"), 0x30),
+    (("BVC", "rel8"), 0x50), (("BVS", "rel8"), 0x70),
+    (("BRA", "rel8"), 0x80), (("BCC", "rel8"), 0x90),
+    (("BCS", "rel8"), 0xB0), (("BNE", "rel8"), 0xD0),
+    (("BEQ", "rel8"), 0xF0), (("BRL", "rel16"), 0x82),
+    (("PER", "rel16"), 0x62),
+    (("JMP", "abs"), 0x4C), (("JMP", "long"), 0x5C), (("JML", "long"), 0x5C),
+    (("JMP", "abs_ind"), 0x6C), (("JMP", "abs_indx"), 0x7C),
+    (("JMP", "abs_indl"), 0xDC), (("JML", "abs_indl"), 0xDC),
+    (("JSR", "abs"), 0x20), (("JSR", "abs_indx"), 0xFC),
+    (("JSL", "long"), 0x22),
+    (("PEA", "abs"), 0xF4), (("PEA", "imm"), 0xF4),
+    (("PEI", "dp"), 0xD4), (("PEI", "ind"), 0xD4),
+    (("REP", "imm"), 0xC2), (("SEP", "imm"), 0xE2),
+    (("BRK", "imm"), 0x00), (("BRK", "imp"), 0x00),
+    (("COP", "imm"), 0x02), (("COP", "imp"), 0x02),
+    (("WDM", "imm"), 0x42), (("WDM", "imp"), 0x42),
+    (("MVN", "blk"), 0x54), (("MVP", "blk"), 0x44),
+    (("PHP", "imp"), 0x08), (("CLC", "imp"), 0x18), (("PLP", "imp"), 0x28),
+    (("SEC", "imp"), 0x38), (("PHA", "imp"), 0x48), (("CLI", "imp"), 0x58),
+    (("PLA", "imp"), 0x68), (("SEI", "imp"), 0x78), (("DEY", "imp"), 0x88),
+    (("TYA", "imp"), 0x98), (("TAY", "imp"), 0xA8), (("CLV", "imp"), 0xB8),
+    (("INY", "imp"), 0xC8), (("CLD", "imp"), 0xD8), (("INX", "imp"), 0xE8),
+    (("SED", "imp"), 0xF8),
+    (("PHD", "imp"), 0x0B), (("TCS", "imp"), 0x1B), (("PLD", "imp"), 0x2B),
+    (("TSC", "imp"), 0x3B), (("PHK", "imp"), 0x4B), (("TCD", "imp"), 0x5B),
+    (("RTL", "imp"), 0x6B), (("TDC", "imp"), 0x7B), (("PHB", "imp"), 0x8B),
+    (("TXY", "imp"), 0x9B), (("PLB", "imp"), 0xAB), (("TYX", "imp"), 0xBB),
+    (("WAI", "imp"), 0xCB), (("STP", "imp"), 0xDB), (("XBA", "imp"), 0xEB),
+    (("XCE", "imp"), 0xFB),
+    (("RTI", "imp"), 0x40), (("RTS", "imp"), 0x60),
+    (("PHY", "imp"), 0x5A), (("PLY", "imp"), 0x7A), (("TXA", "imp"), 0x8A),
+    (("TXS", "imp"), 0x9A), (("TAX", "imp"), 0xAA), (("TSX", "imp"), 0xBA),
+    (("DEX", "imp"), 0xCA), (("PHX", "imp"), 0xDA), (("NOP", "imp"), 0xEA),
+    (("PLX", "imp"), 0xFA),
+]:
+    ASM_OPCODES[(_mnem, _am)] = _op
+
+_SELF_LBL_RE = re.compile(r"^(?:CODE|DATA|UNK)_([0-9A-Fa-f]{6})$")
+_DMA_RE = re.compile(r"\bH?DMA\[\$([0-9A-Fa-f]+)\]\.([A-Za-z]+)\b")
+_TOK_RE = re.compile(
+    r"\s*(>>|<<|[+\-*/&|^~()]|\$[0-9A-Fa-f]+|%[01]+|![A-Za-z0-9_]+|[A-Za-z_.][A-Za-z0-9_.]*|\d+)"
+)
+_HEX_FAST_RE = re.compile(r"^\$[0-9A-Fa-f]+$")
+
+
+def _eval_asm_expr(expr, syms, label_addrs):
+    expr = expr.strip()
+    if _HEX_FAST_RE.match(expr):
+        return int(expr[1:], 16)
+    if expr in label_addrs:
+        return label_addrs[expr]
+    m_lbl = _SELF_LBL_RE.match(expr)
+    if m_lbl:
+        return int(m_lbl.group(1), 16)
+    if expr.startswith("!"):
+        nm = expr[1:]
+        if nm in syms:
+            return syms[nm]
+
+    if "[" in expr:
+        expr = _DMA_RE.sub(
+            lambda m: "$%06X" % (0x004300 + (int(m.group(1), 16) << 4) + ASM_STRUCT_OFFS[m.group(2)]),
+            expr,
+        )
+    tokens = []
+    pos = 0
+    while pos < len(expr):
+        if expr[pos].isspace():
+            pos += 1
+            continue
+        m = _TOK_RE.match(expr, pos)
+        if not m:
+            raise ValueError("Bad token in %r at %d" % (expr, pos))
+        tokens.append(m.group(1))
+        pos = m.end()
+
+    idx = [0]
+
+    def peek():
+        return tokens[idx[0]] if idx[0] < len(tokens) else None
+
+    def consume():
+        t = tokens[idx[0]]
+        idx[0] += 1
+        return t
+
+    def parse_or():
+        v = parse_xor()
+        while peek() == "|":
+            consume()
+            v |= parse_xor()
+        return v
+
+    def parse_xor():
+        v = parse_and()
+        while peek() == "^":
+            consume()
+            v ^= parse_and()
+        return v
+
+    def parse_and():
+        v = parse_shift()
+        while peek() == "&":
+            consume()
+            v &= parse_shift()
+        return v
+
+    def parse_shift():
+        v = parse_add()
+        while peek() in ("<<", ">>"):
+            op = consume()
+            r = parse_add()
+            v = (v << r) if op == "<<" else (v >> r)
+        return v
+
+    def parse_add():
+        v = parse_mul()
+        while peek() in ("+", "-"):
+            op = consume()
+            r = parse_mul()
+            v = (v + r) if op == "+" else (v - r)
+        return v
+
+    def parse_mul():
+        v = parse_unary()
+        while peek() in ("*", "/"):
+            op = consume()
+            r = parse_unary()
+            v = (v * r) if op == "*" else (v // r)
+        return v
+
+    def parse_unary():
+        t = peek()
+        if t in ("+", "-", "~"):
+            consume()
+            v = parse_unary()
+            return -v if t == "-" else (~v if t == "~" else v)
+        return parse_atom()
+
+    def parse_atom():
+        t = consume()
+        if t == "(":
+            v = parse_or()
+            if consume() != ")":
+                raise ValueError("Unclosed '(' in %r" % expr)
+            return v
+        if t.startswith("$"):
+            return int(t[1:], 16)
+        if t.startswith("%"):
+            return int(t[1:], 2)
+        if t.isdigit():
+            return int(t, 10)
+        if t.startswith("!"):
+            return syms[t[1:]]
+        if t in label_addrs:
+            return label_addrs[t]
+        m = _SELF_LBL_RE.match(t)
+        if m:
+            return int(m.group(1), 16)
+        raise KeyError("Unknown symbol %s in %r" % (t, expr))
+
+    res = parse_or()
+    if idx[0] != len(tokens):
+        raise ValueError("Trailing tokens in %r" % expr)
+    return res
+
+
+def _load_asm_symbols(asm_path):
+    smrpg_dir = Path(asm_path).resolve().parent
+    disasm_dir = smrpg_dir.parent
+    files = [
+        disasm_dir / "Global" / "Global_Definitions.asm",
+        disasm_dir / "Global" / "HardwareRegisters" / "SNES.asm",
+        disasm_dir / "Global" / "HardwareRegisters" / "SA1.asm",
+        smrpg_dir / "Misc_Defines_SMRPG.asm",
+        smrpg_dir / "RAM_Map_SMRPG.asm",
+        smrpg_dir / "BWRAM_Map_SMRPG.asm",
+    ]
+    raw_defs = []
+    eq_re = re.compile(r"^!([A-Za-z0-9_]+)\s*=\s*(.+)$")
+    for p in files:
+        if not p.is_file():
+            continue
+        for raw in p.read_text(encoding="utf-8", errors="replace").splitlines():
+            s = raw.split(";", 1)[0].strip()
+            m = eq_re.match(s)
+            if m and '"' not in m.group(2):
+                raw_defs.append((m.group(1), m.group(2).strip()))
+    syms = {"Define_SMRPG_Global_EnableDebugFunctions": 0}
+    for _ in range(4):
+        for name, expr in raw_defs:
+            if name in syms:
+                continue
+            try:
+                syms[name] = _eval_asm_expr(expr, syms, {})
+            except Exception:
+                pass
+    return syms
+
+
+def _split_top_commas(s):
+    if "(" not in s and "[" not in s and '"' not in s:
+        return [x.strip() for x in s.split(",")]
+    out = []
+    depth = 0
+    in_str = False
+    start = 0
+    for i, ch in enumerate(s):
+        if ch == '"':
+            in_str = not in_str
+        elif not in_str:
+            if ch in "([":
+                depth += 1
+            elif ch in ")]":
+                depth -= 1
+            elif ch == "," and depth == 0:
+                out.append(s[start:i].strip())
+                start = i + 1
+    out.append(s[start:].strip())
+    return out
+
+
+def assemble_disassembly(asm_path):
+    """Two-pass 65c816 bank assembler for Routine_Macros_SMRPG.asm ($C0-$FF)."""
+    syms = _load_asm_symbols(asm_path)
+    raw_lines = Path(asm_path).read_text(encoding="utf-8", errors="replace").splitlines()
+    bank_macro_re = re.compile(r"^macro\s+SMRPGBank([0-9A-Fa-f]{2})Macros\b")
+
+    # Pre-strip comments and blank lines once for both passes.
+    stmts_list = []
+    for lineno, raw in enumerate(raw_lines, 1):
+        s = raw.split(";", 1)[0].strip()
+        if not s:
+            continue
+        if " : " in s and '"' not in s:
+            for p in s.split(" : "):
+                p = p.strip()
+                if p:
+                    stmts_list.append((lineno, p))
+        else:
+            stmts_list.append((lineno, s))
+
+    label_addrs = {}
+
+    # Pass 1: fast PC tracking to resolve exact 24-bit addresses of all labels.
+    pc = None
+    in_table = False
+    if_stack = []
+    for lineno, s in stmts_list:
+        if s.startswith("if "):
+            cond_str = s[3:].strip()
+            if "==" in cond_str:
+                lhs, rhs = cond_str.split("==", 1)
+                cond = _eval_asm_expr(lhs, syms, label_addrs) == _eval_asm_expr(rhs, syms, label_addrs)
+            elif "!=" in cond_str:
+                lhs, rhs = cond_str.split("!=", 1)
+                cond = _eval_asm_expr(lhs, syms, label_addrs) != _eval_asm_expr(rhs, syms, label_addrs)
+            else:
+                cond = bool(_eval_asm_expr(cond_str, syms, label_addrs))
+            if_stack.append(all(if_stack) and cond)
+            continue
+        if s == "else":
+            if_stack[-1] = all(if_stack[:-1]) and (not if_stack[-1])
+            continue
+        if s == "endif":
+            if_stack.pop()
+            continue
+        if if_stack and not all(if_stack):
+            continue
+        if s.startswith("macro "):
+            m_bm = bank_macro_re.match(s)
+            pc = (int(m_bm.group(1), 16) << 16) if m_bm else None
+            continue
+        if s == "endmacro":
+            pc = None
+            continue
+        if s.startswith("%"):
+            if not s.startswith("%BANK_START"):
+                pc = None
+            continue
+        if s.startswith("table "):
+            in_table = True
+            pc = None
+            continue
+        if s == "cleartable":
+            in_table = False
+            pc = None
+            continue
+        if s.endswith(":") or s == ".End":
+            lname = s[:-1].strip() if s.endswith(":") else s
+            if lname.startswith("."):
+                continue
+            m = _SELF_LBL_RE.match(lname)
+            if not m:
+                raise RuntimeError("L%d: unexpected label %r" % (lineno, lname))
+            if pc is None:
+                pc = int(m.group(1), 16)
+            label_addrs[lname] = pc
+            continue
+
+        parts = s.split(None, 1)
+        tok = parts[0]
+        arg = parts[1].strip() if len(parts) > 1 else ""
+        if tok == "incbin":
+            pc = None
+            continue
+        if tok in ("db", "dw", "dl"):
+            if in_table or '"' in arg or pc is None:
+                pc = None
+            else:
+                sz = 1 if tok == "db" else (2 if tok == "dw" else 3)
+                pc += (arg.count(",") + 1) * sz
+            continue
+
+        mnem, sfx = tok.split(".", 1) if "." in tok else (tok, None)
+        if mnem == "NOP" and arg.startswith("#"):
+            pc += _eval_asm_expr(arg[1:], syms, label_addrs)
+        elif not arg:
+            pc += 1
+        elif mnem in ("MVN", "MVP") or (mnem, "rel16") in ASM_OPCODES:
+            pc += 3
+        elif (mnem, "rel8") in ASM_OPCODES:
+            pc += 2
+        elif arg.startswith("#"):
+            if sfx == "b" or mnem in ("REP", "SEP", "BRK", "COP", "WDM"):
+                pc += 2
+            elif sfx == "w" or (sfx is None and len(arg[1:].lstrip("$")) >= 4):
+                pc += 3
+            else:
+                pc += 2
+        elif arg.startswith("["):
+            if mnem in ("JMP", "JML") and (sfx == "w" or (mnem, "indl") not in ASM_OPCODES):
+                pc += 3
+            else:
+                pc += 2
+        else:
+            is_paren = False
+            if arg.startswith("("):
+                depth = 0
+                close_at = -1
+                for i, ch in enumerate(arg):
+                    if ch == "(":
+                        depth += 1
+                    elif ch == ")":
+                        depth -= 1
+                        if depth == 0:
+                            close_at = i
+                            break
+                tail = arg[close_at + 1:].strip()
+                if tail == "" or (len(tail) >= 2 and tail[0] == "," and tail[1:].strip().lower() == "y"):
+                    is_paren = True
+                    pc += 3 if (not tail and mnem in ("JMP", "JSR")) else 2
+            if not is_paren:
+                cparts = _split_top_commas(arg)
+                idx_reg = cparts[1].lower() if len(cparts) == 2 else None
+                if idx_reg == "s":
+                    pc += 2
+                elif sfx == "b":
+                    pc += 2
+                elif sfx == "w":
+                    pc += 3
+                elif sfx == "l":
+                    pc += 4
+                elif mnem in ("JSL", "JML"):
+                    pc += 4
+                elif mnem in ("JMP", "JSR", "PEA"):
+                    pc += 3
+                else:
+                    v = _eval_asm_expr(cparts[0], syms, label_addrs)
+                    pc += 2 if v < 0x100 else (3 if v < 0x10000 else 4)
+
+    # Pass 2: emit exact instruction & table bytes into 4 MB image.
+    rom_img = bytearray(USA_ROM_SIZE)
+    valid = bytearray(USA_ROM_SIZE)
+    pc = None
+    in_table = False
+    if_stack = []
+
+    def put_insn(bs):
+        nonlocal pc
+        off = pc - 0xC00000
+        n = len(bs)
+        rom_img[off:off + n] = bs
+        valid[off] = VALID_OP
+        if n > 1:
+            valid[off + 1:off + n] = bytes([VALID_OPER]) * (n - 1)
+        pc += n
+
+    for lineno, s in stmts_list:
+        if s.startswith("if "):
+            cond_str = s[3:].strip()
+            if "==" in cond_str:
+                lhs, rhs = cond_str.split("==", 1)
+                cond = _eval_asm_expr(lhs, syms, label_addrs) == _eval_asm_expr(rhs, syms, label_addrs)
+            elif "!=" in cond_str:
+                lhs, rhs = cond_str.split("!=", 1)
+                cond = _eval_asm_expr(lhs, syms, label_addrs) != _eval_asm_expr(rhs, syms, label_addrs)
+            else:
+                cond = bool(_eval_asm_expr(cond_str, syms, label_addrs))
+            if_stack.append(all(if_stack) and cond)
+            continue
+        if s == "else":
+            if_stack[-1] = all(if_stack[:-1]) and (not if_stack[-1])
+            continue
+        if s == "endif":
+            if_stack.pop()
+            continue
+        if if_stack and not all(if_stack):
+            continue
+        if s.startswith("macro "):
+            m_bm = bank_macro_re.match(s)
+            pc = (int(m_bm.group(1), 16) << 16) if m_bm else None
+            continue
+        if s == "endmacro":
+            pc = None
+            continue
+        if s.startswith("%"):
+            if not s.startswith("%BANK_START"):
+                pc = None
+            continue
+        if s.startswith("table "):
+            in_table = True
+            pc = None
+            continue
+        if s == "cleartable":
+            in_table = False
+            pc = None
+            continue
+        if s.endswith(":") or s == ".End":
+            lname = s[:-1].strip() if s.endswith(":") else s
+            if lname.startswith("."):
+                continue
+            if pc is None:
+                pc = label_addrs[lname]
+            continue
+
+        parts = s.split(None, 1)
+        tok = parts[0]
+        arg = parts[1].strip() if len(parts) > 1 else ""
+        if tok == "incbin":
+            pc = None
+            continue
+
+        if tok in ("db", "dw", "dl"):
+            if in_table or '"' in arg or pc is None:
+                pc = None
+                continue
+            off = pc - 0xC00000
+            if tok == "db":
+                items = arg.split(",")
+                n = len(items)
+                for j, raw_it in enumerate(items):
+                    it = raw_it.strip()
+                    if len(it) >= 2 and it[0] == "$":
+                        try:
+                            v = int(it[1:], 16)
+                        except ValueError:
+                            v = _eval_asm_expr(it, syms, label_addrs)
+                    else:
+                        v = _eval_asm_expr(it, syms, label_addrs)
+                    rom_img[off + j] = v & 0xFF
+                valid[off:off + n] = bytes([VALID_DATA]) * n
+                pc += n
+            elif tok == "dw":
+                items = _split_top_commas(arg)
+                n2 = 2 * len(items)
+                for j, it in enumerate(items):
+                    v = _eval_asm_expr(it, syms, label_addrs)
+                    rom_img[off + 2 * j] = v & 0xFF
+                    rom_img[off + 2 * j + 1] = (v >> 8) & 0xFF
+                valid[off:off + n2] = bytes([VALID_DW]) * n2
+                pc += n2
+            else:
+                items = _split_top_commas(arg)
+                n3 = 3 * len(items)
+                for j, it in enumerate(items):
+                    v = _eval_asm_expr(it, syms, label_addrs)
+                    rom_img[off + 3 * j] = v & 0xFF
+                    rom_img[off + 3 * j + 1] = (v >> 8) & 0xFF
+                    rom_img[off + 3 * j + 2] = (v >> 16) & 0xFF
+                valid[off:off + n3] = bytes([VALID_DATA]) * n3
+                pc += n3
+            continue
+
+        mnem, sfx = tok.split(".", 1) if "." in tok else (tok, None)
+        if mnem == "NOP" and arg.startswith("#"):
+            cnt = _eval_asm_expr(arg[1:], syms, label_addrs)
+            for _ in range(cnt):
+                put_insn(b"\xEA")
+            continue
+
+        if not arg:
+            put_insn(bytes([ASM_OPCODES[(mnem, "imp")]]))
+            continue
+
+        if mnem in ("MVN", "MVP"):
+            a0, a1 = _split_top_commas(arg)
+            v0 = _eval_asm_expr(a0, syms, label_addrs) & 0xFF
+            v1 = _eval_asm_expr(a1, syms, label_addrs) & 0xFF
+            put_insn(bytes([ASM_OPCODES[(mnem, "blk")], v0, v1]))
+            continue
+
+        if (mnem, "rel8") in ASM_OPCODES:
+            op = ASM_OPCODES[(mnem, "rel8")]
+            if len(arg) <= 3 and _HEX_FAST_RE.match(arg):
+                rel = int(arg[1:], 16)
+            else:
+                tgt = _eval_asm_expr(arg, syms, label_addrs) & 0xFFFF
+                rel = (tgt - ((pc + 2) & 0xFFFF)) & 0xFFFF
+                if rel >= 0x8000:
+                    rel -= 0x10000
+                if not (-128 <= rel <= 127):
+                    raise RuntimeError("L%d: branch out of range %r at $%06X" % (lineno, s, pc))
+            put_insn(bytes([op, rel & 0xFF]))
+            continue
+
+        if (mnem, "rel16") in ASM_OPCODES:
+            op = ASM_OPCODES[(mnem, "rel16")]
+            if len(arg) <= 5 and _HEX_FAST_RE.match(arg):
+                rel = int(arg[1:], 16)
+            else:
+                tgt = _eval_asm_expr(arg, syms, label_addrs) & 0xFFFF
+                rel = (tgt - ((pc + 3) & 0xFFFF)) & 0xFFFF
+            put_insn(bytes([op, rel & 0xFF, (rel >> 8) & 0xFF]))
+            continue
+
+        if arg.startswith("#"):
+            v = _eval_asm_expr(arg[1:], syms, label_addrs)
+            op = ASM_OPCODES[(mnem, "imm")]
+            if sfx == "b" or mnem in ("REP", "SEP", "BRK", "COP", "WDM"):
+                put_insn(bytes([op, v & 0xFF]))
+            elif sfx == "w" or (sfx is None and len(arg[1:].lstrip("$")) >= 4):
+                put_insn(bytes([op, v & 0xFF, (v >> 8) & 0xFF]))
+            else:
+                put_insn(bytes([op, v & 0xFF]))
+            continue
+
+        if arg.startswith("["):
+            m = re.match(r"^\[(.+)\]\s*(?:,\s*([yY]))?$", arg)
+            if not m:
+                raise RuntimeError("L%d: bad bracket operand %r" % (lineno, s))
+            v = _eval_asm_expr(m.group(1), syms, label_addrs)
+            if m.group(2):
+                put_insn(bytes([ASM_OPCODES[(mnem, "indly")], v & 0xFF]))
+            elif mnem in ("JMP", "JML") and (sfx == "w" or v >= 0x100 or (mnem, "indl") not in ASM_OPCODES):
+                put_insn(bytes([ASM_OPCODES[(mnem, "abs_indl")], v & 0xFF, (v >> 8) & 0xFF]))
+            else:
+                put_insn(bytes([ASM_OPCODES[(mnem, "indl")], v & 0xFF]))
+            continue
+
+        is_paren = False
+        if arg.startswith("("):
+            depth = 0
+            close_at = -1
+            for i, ch in enumerate(arg):
+                if ch == "(":
+                    depth += 1
+                elif ch == ")":
+                    depth -= 1
+                    if depth == 0:
+                        close_at = i
+                        break
+            tail = arg[close_at + 1:].strip()
+            if tail == "" or (len(tail) >= 2 and tail[0] == "," and tail[1:].strip().lower() == "y"):
+                is_paren = True
+
+        if is_paren:
+            tail = arg[close_at + 1:].strip()
+            inner = arg[1:close_at].strip()
+            if tail:
+                in_parts = _split_top_commas(inner)
+                if len(in_parts) == 2 and in_parts[1].lower() == "s":
+                    v = _eval_asm_expr(in_parts[0], syms, label_addrs)
+                    put_insn(bytes([ASM_OPCODES[(mnem, "sriy")], v & 0xFF]))
+                else:
+                    v = _eval_asm_expr(inner, syms, label_addrs)
+                    put_insn(bytes([ASM_OPCODES[(mnem, "indy")], v & 0xFF]))
+            else:
+                in_parts = _split_top_commas(inner)
+                if len(in_parts) == 2 and in_parts[1].lower() == "x":
+                    v = _eval_asm_expr(in_parts[0], syms, label_addrs)
+                    if mnem in ("JMP", "JSR"):
+                        put_insn(bytes([ASM_OPCODES[(mnem, "abs_indx")], v & 0xFF, (v >> 8) & 0xFF]))
+                    else:
+                        put_insn(bytes([ASM_OPCODES[(mnem, "indx")], v & 0xFF]))
+                else:
+                    v = _eval_asm_expr(inner, syms, label_addrs)
+                    if mnem == "JMP":
+                        put_insn(bytes([ASM_OPCODES[("JMP", "abs_ind")], v & 0xFF, (v >> 8) & 0xFF]))
+                    else:
+                        put_insn(bytes([ASM_OPCODES[(mnem, "ind")], v & 0xFF]))
+            continue
+
+        cparts = _split_top_commas(arg)
+        expr_s = cparts[0]
+        idx_reg = cparts[1].lower() if len(cparts) == 2 else None
+        v = _eval_asm_expr(expr_s, syms, label_addrs)
+        if idx_reg == "s":
+            put_insn(bytes([ASM_OPCODES[(mnem, "sr")], v & 0xFF]))
+            continue
+
+        if sfx == "b":
+            sz = 1
+        elif sfx == "w":
+            sz = 2
+        elif sfx == "l":
+            sz = 3
+        elif mnem in ("JSL", "JML"):
+            sz = 3
+        elif mnem in ("JMP", "JSR", "PEA"):
+            sz = 2
+        else:
+            sz = 1 if v < 0x100 else (2 if v < 0x10000 else 3)
+
+        if sz == 1:
+            am = "dp" if idx_reg is None else ("dpix" if idx_reg == "x" else "dpiy")
+            put_insn(bytes([ASM_OPCODES[(mnem, am)], v & 0xFF]))
+        elif sz == 2:
+            am = "abs" if idx_reg is None else ("absx" if idx_reg == "x" else "absy")
+            put_insn(bytes([ASM_OPCODES[(mnem, am)], v & 0xFF, (v >> 8) & 0xFF]))
+        else:
+            am = "long" if idx_reg is None else "longx"
+            put_insn(bytes([ASM_OPCODES[(mnem, am)], v & 0xFF, (v >> 8) & 0xFF, (v >> 16) & 0xFF]))
+
+    return bytes(rom_img), bytes(valid)
+
+
 # ------------------------------------------------------- tier builder ----
 
 MAX_BLOCK_INSNS = 10
 MAX_BLOCK_CYCLES = 64
 MAX_BLOCKS_PER_FN = 240
+MAX_HOT_BLOCKS_PER_FN = 512
 
 
-def select_nodes(rom, counts, per_hist, mxmask, cov_target):
-    """Selects hot PCs up to `cov_target` and completes mid-stream blocks."""
-    chosen = {}
+def compute_profile_tables(counts, per_hist):
+    """Computes exact min entry coverage (in parts per 10^9) and equal-scene
+    normalized hotness weight (in parts per 10^9) for each executed SA-1 PC."""
+    enter_ppb = {}
     for hc in per_hist + [counts]:
         htot = sum(hc.values())
+        if htot <= 0:
+            continue
         acc = 0
-        for pc, n in hc.most_common():
-            if cov_target < 1.0 and acc >= cov_target * htot:
-                break
+        for pc, n in sorted(hc.items(), key=lambda kv: (-kv[1], kv[0])):
+            c_ppb = (acc * COV_SCALE) // htot
+            if pc not in enter_ppb or c_ppb < enter_ppb[pc]:
+                enter_ppb[pc] = c_ppb
             acc += n
-            bank = pc >> 16
-            if bank < 0xC0 or (mxmask[pc] & 0x10):
-                continue
-            off = ((bank - 0xC0) << 16) | (pc & 0xFFFF)
-            if off >= len(rom) or rom[off] in INTERP_ONLY:
-                continue
-            mxs = [mx for mx in range(4) if mxmask[pc] & (1 << mx)]
-            if mxs:
-                chosen.setdefault(pc, set()).update(mxs)
+
+    norm_ppb = collections.Counter()
+    sources = per_hist if per_hist else [counts]
+    for hc in sources:
+        htot = sum(hc.values())
+        if htot <= 0:
+            continue
+        for pc, n in hc.items():
+            w = (n * COV_SCALE) // htot
+            norm_ppb[pc] += w if w > 0 else 1
+    return enter_ppb, norm_ppb
+
+
+def select_nodes(rom, counts, enter_ppb, mxmask, cov_target, valid=None):
+    """Selects hot PCs up to `cov_target` and completes mid-stream blocks."""
+    cov_lim = int(round(cov_target * COV_SCALE))
+    chosen = {}
+    for pc, e_ppb in enter_ppb.items():
+        if cov_target < 1.0 and e_ppb >= cov_lim:
+            continue
+        bank = pc >> 16
+        if bank < 0xC0 or (mxmask[pc] & 0x10):
+            continue
+        off = ((bank - 0xC0) << 16) | (pc & 0xFFFF)
+        if off >= len(rom) or (valid is not None and not valid[off]) or rom[off] in INTERP_ONLY:
+            continue
+        mxs = [mx for mx in range(4) if mxmask[pc] & (1 << mx)]
+        if mxs:
+            chosen.setdefault(pc, set()).update(mxs)
 
     extra_nodes = []
-    for pc, mxs in list(chosen.items()):
+    for pc in sorted(chosen):
+        mxs = chosen[pc]
         bank, pc16 = pc >> 16, pc & 0xFFFF
         c0 = counts[pc]
-        for mx in list(mxs):
+        for mx in sorted(mxs):
             cur_b, cur_pc, cur_mx = bank, pc16, mx
             for _ in range(MAX_BLOCK_INSNS):
                 off = ((cur_b - 0xC0) << 16) | cur_pc
                 op = rom[off]
                 ln = insn_len(op, cur_mx)
+                if off + ln > len(rom) or (valid is not None and not all(valid[off + j] for j in range(ln))):
+                    break
                 oper = rom[off + 1:off + ln]
                 ft = fallthrough_succ(cur_b, cur_pc, op, oper, cur_mx)
                 if ft is None:
@@ -1515,7 +2251,8 @@ def select_nodes(rom, counts, per_hist, mxmask, cov_target):
                 nb, npc, nmx = ft
                 npc24 = (nb << 16) | npc
                 noff = ((nb - 0xC0) << 16) | npc
-                if (noff >= len(rom) or rom[noff] in INTERP_ONLY or
+                if (noff >= len(rom) or (valid is not None and not valid[noff]) or
+                        rom[noff] in INTERP_ONLY or
                         (mxmask[npc24] & 0x10) or not (mxmask[npc24] & (1 << nmx)) or
                         counts[npc24] < 0.9 * c0):
                     break
@@ -1526,13 +2263,14 @@ def select_nodes(rom, counts, per_hist, mxmask, cov_target):
 
     covered = sum(counts[pc] for pc in chosen)
     nodes = {}
-    for pc, mxs in chosen.items():
+    for pc in sorted(chosen):
         bank, pc16 = pc >> 16, pc & 0xFFFF
         off = ((bank - 0xC0) << 16) | pc16
-        for mx in sorted(mxs):
+        for mx in sorted(chosen[pc]):
             op = rom[off]
             ln = insn_len(op, mx)
-            nodes[(bank, pc16, mx)] = (op, bytes(rom[off + 1:off + ln]))
+            if off + ln <= len(rom) and (valid is None or all(valid[off + j] for j in range(ln))):
+                nodes[(bank, pc16, mx)] = (op, bytes(rom[off + 1:off + ln]))
     return covered, nodes
 
 
@@ -1602,7 +2340,116 @@ def build_blocks_from_nodes(nodes, counts):
     return blocks, leader_set
 
 
-def chunk_blocks_by_bank(blocks, fn_prefix):
+def order_blocks_by_locality(c_blocks, nodes, rom, valid, norm_ppb, counts):
+    """Orders basic blocks in a bank chunk by execution hotness and call/branch
+    locality (Pettis-Hansen trace clustering) so active hot loops and their JSR
+    callees share contiguous 32-byte L1 I-cache lines on Old 3DS (16 KB L1i)."""
+    if len(c_blocks) <= 1:
+        return c_blocks
+
+    ldr_to_blk = {blk[0]: blk for blk in c_blocks}
+    blk_hot = {}
+    for blk in c_blocks:
+        ldr = blk[0]
+        w_norm = max(norm_ppb[(nd[0] << 16) | nd[1]] for nd in blk)
+        w_raw = max(counts[(nd[0] << 16) | nd[1]] for nd in blk)
+        blk_hot[ldr] = (w_norm, w_raw)
+
+    ft_uncond = {}
+    ft_uncond_pred = {}
+    ft_seq = {}
+    out_targets = {}
+
+    for blk in c_blocks:
+        ldr = blk[0]
+        bl, pcl, mxl = blk[-1]
+        opl, operl = nodes[blk[-1]]
+        ns = next_seq_state(bl, pcl, opl, operl, mxl)
+        if ns is not None and ns in ldr_to_blk and ns != ldr:
+            ft_uncond[ldr] = ns
+            if ns not in ft_uncond_pred or blk_hot[ldr] > blk_hot[ft_uncond_pred[ns]]:
+                ft_uncond_pred[ns] = ldr
+            ft_seq[ldr] = ns
+        elif opl in COND_BRANCH:
+            nxt_l = (bl, (pcl + 2) & 0xFFFF, mxl)
+            if nxt_l in ldr_to_blk and nxt_l != ldr:
+                ft_seq[ldr] = nxt_l
+
+        tgts = []
+        for t in all_static_targets(bl, pcl, opl, operl, mxl):
+            if t in ldr_to_blk and t != ldr:
+                tgts.append(t)
+        if opl in (0x7C, 0xFC):
+            p16 = operl[0] | (operl[1] << 8)
+            for tpc in read_jump_table(rom, valid, bl, p16):
+                t = (bl, tpc, mxl)
+                if t in ldr_to_blk and t != ldr:
+                    tgts.append(t)
+        # Deduplicate preserving hottest targets first
+        seen_t = set()
+        uniq_t = []
+        for t in sorted(tgts, key=lambda x: (-blk_hot[x][0], -blk_hot[x][1], x[1], x[2])):
+            if t not in seen_t:
+                seen_t.add(t)
+                uniq_t.append(t)
+        out_targets[ldr] = uniq_t
+
+    seeds = sorted(
+        ldr_to_blk.keys(),
+        key=lambda x: (-blk_hot[x][0], -blk_hot[x][1], x[1], x[2]),
+    )
+    placed = set()
+    ordered = []
+
+    for cand in seeds:
+        if cand in placed:
+            continue
+        seed = cand
+        seed_w = blk_hot[seed][0]
+        # Walk up hot unconditional fallthrough chain so straight-line blocks stay intact.
+        chain_seen = {seed}
+        while seed in ft_uncond_pred:
+            pred = ft_uncond_pred[seed]
+            if pred in placed or pred in chain_seen:
+                break
+            if blk_hot[pred][0] * 2 < seed_w:
+                break
+            chain_seen.add(pred)
+            seed = pred
+
+        frontier = []
+        cur = seed
+        while cur is not None and cur not in placed:
+            placed.add(cur)
+            ordered.append(ldr_to_blk[cur])
+            cur_w = blk_hot[cur][0]
+            for nb in out_targets[cur]:
+                if nb not in placed and blk_hot[nb][0] * 20 >= seed_w and blk_hot[nb][0] > 0:
+                    heapq.heappush(
+                        frontier,
+                        (-blk_hot[nb][0], -blk_hot[nb][1], nb[1], nb[2], nb),
+                    )
+
+            nxt_cur = None
+            seq_nb = ft_seq.get(cur)
+            if seq_nb is not None and seq_nb not in placed and blk_hot[seq_nb][0] * 10 >= cur_w:
+                nxt_cur = seq_nb
+            if nxt_cur is None:
+                for nb in out_targets[cur]:
+                    if nb not in placed and blk_hot[nb][0] * 4 >= cur_w and blk_hot[nb][0] > 0:
+                        nxt_cur = nb
+                        break
+            while nxt_cur is None and frontier:
+                _, _, _, _, f_nb = heapq.heappop(frontier)
+                if f_nb not in placed:
+                    nxt_cur = f_nb
+            cur = nxt_cur
+
+    return ordered
+
+
+def chunk_blocks_by_bank(blocks, fn_prefix, max_per_fn=MAX_BLOCKS_PER_FN,
+                         locality_ctx=None):
     banks_sorted = sorted({b[0][0] for b in blocks})
     blocks_by_bank = collections.defaultdict(list)
     for blk in blocks:
@@ -1611,10 +2458,12 @@ def chunk_blocks_by_bank(blocks, fn_prefix):
     bank_fn_chunks = collections.defaultdict(list)
     for bank in banks_sorted:
         b_blocks = sorted(blocks_by_bank[bank], key=lambda b: (b[0][1], b[0][2]))
-        if len(b_blocks) <= MAX_BLOCKS_PER_FN:
+        if len(b_blocks) <= max_per_fn:
+            if locality_ctx is not None:
+                b_blocks = order_blocks_by_locality(b_blocks, *locality_ctx)
             bank_fn_chunks[bank].append(("%s_%02X_0" % (fn_prefix, bank), 0, 0x10000, b_blocks))
         else:
-            n_chunks = (len(b_blocks) + MAX_BLOCKS_PER_FN - 1) // MAX_BLOCKS_PER_FN
+            n_chunks = (len(b_blocks) + max_per_fn - 1) // max_per_fn
             target_sz = (len(b_blocks) + n_chunks - 1) // n_chunks
             start = 0
             c_idx = 0
@@ -1624,17 +2473,22 @@ def chunk_blocks_by_bank(blocks, fn_prefix):
                 while end < len(b_blocks) and b_blocks[end][0][1] == b_blocks[end - 1][0][1]:
                     end += 1
                 pc_hi = b_blocks[end][0][1] if end < len(b_blocks) else 0x10000
-                bank_fn_chunks[bank].append(("%s_%02X_%d" % (fn_prefix, bank, c_idx), pc_lo, pc_hi, b_blocks[start:end]))
+                sub = b_blocks[start:end]
+                if locality_ctx is not None:
+                    sub = order_blocks_by_locality(sub, *locality_ctx)
+                bank_fn_chunks[bank].append(("%s_%02X_%d" % (fn_prefix, bank, c_idx), pc_lo, pc_hi, sub))
                 pc_lo = pc_hi
                 start = end
                 c_idx += 1
     return banks_sorted, bank_fn_chunks
 
 
-def emit_chunk_functions(out, rom, max_rom_bank, nodes, banks_sorted, bank_fn_chunks, lbl_prefix, tier_leaders, cold_leaders=None):
+def emit_chunk_functions(out, rom, max_rom_bank, nodes, banks_sorted, bank_fn_chunks,
+                         lbl_prefix, tier_leaders, cold_leaders=None, valid=None, is_hot=False):
     w = out.append
     total_dfe_saved = 0
     total_dfe_defs = 0
+    fn_attr = "noinline, hot" if is_hot else "noinline"
 
     for bank in banks_sorted:
         rom_bank_base = (bank - 0xC0) << 16
@@ -1644,7 +2498,8 @@ def emit_chunk_functions(out, rom, max_rom_bank, nodes, banks_sorted, bank_fn_ch
             for blk in c_blocks:
                 _, pc0, mx0 = blk[0]
                 prev3 = (pc0 - 3) & 0xFFFF
-                if rom[rom_bank_base + prev3] in (0x20, 0xFC):
+                p_off = rom_bank_base + prev3
+                if (valid is None or valid[p_off] == VALID_OP) and rom[p_off] in (0x20, 0xFC):
                     rts_mx_pcs[mx0].append(pc0)
             has_rts_mxs = {
                 blk[-1][2] for blk in c_blocks if nodes[blk[-1]][0] == 0x60
@@ -1666,7 +2521,7 @@ def emit_chunk_functions(out, rom, max_rom_bank, nodes, banks_sorted, bank_fn_ch
                     opi, operi = nodes[blk[i]]
                     tmp = []
                     emit_insn(tmp, lbl_prefix, rom, max_rom_bank, bi, pci, mxi, opi, operi, PF_NVZC, False,
-                              local_leaders, tier_leaders, local_dyn_mxs, cold_leaders)
+                              local_leaders, tier_leaders, local_dyn_mxs, cold_leaders, valid)
                     if any(t in ln for ln in tmp for t in STORE_MARKERS):
                         first_store = i
                         break
@@ -1704,7 +2559,7 @@ def emit_chunk_functions(out, rom, max_rom_bank, nodes, banks_sorted, bank_fn_ch
                     emit_insn(
                         chunk, lbl_prefix, rom, max_rom_bank, bi, pci, mxi,
                         opi, operi, live_outs[i], mdr_live,
-                        local_leaders, tier_leaders, local_dyn_mxs, cold_leaders
+                        local_leaders, tier_leaders, local_dyn_mxs, cold_leaders, valid
                     )
                 bl, pcl, mxl = blk[-1]
                 opl, operl = nodes[blk[-1]]
@@ -1723,7 +2578,7 @@ def emit_chunk_functions(out, rom, max_rom_bank, nodes, banks_sorted, bank_fn_ch
 
             b_has_idle = any("NAT_IDLE_CHECK" in ln_s for ch in blk_chunks for ln_s in ch)
 
-            w("static __attribute__((noinline)) int %s(" % fn_name)
+            w("static __attribute__((%s)) int %s(" % (fn_attr, fn_name))
             w("    cpu65816_t *m, int32_t *poll_io, int32_t wake_poll, uint32_t bwram_mask)")
             w("{")
             w("    uint8_t * const iram = m->rpage[0];")
@@ -1739,7 +2594,7 @@ def emit_chunk_functions(out, rom, max_rom_bank, nodes, banks_sorted, bank_fn_ch
             w("    (void)dp_fast;")
             w("")
             w("    switch (((uint32_t)pc << 2) | ((p >> 4) & 3u)) {")
-            for blk in c_blocks:
+            for blk in sorted(c_blocks, key=lambda b: (b[0][1], b[0][2])):
                 _, pc0, mx0 = blk[0]
                 w("    case 0x%05Xu: goto %s;" % ((pc0 << 2) | mx0, label_name(lbl_prefix, bank, pc0, mx0)))
             w("    default: return NAT_RC_DECLINE;")
@@ -1817,8 +2672,9 @@ def emit_bitmaps(w, banks_sorted, leader_set, bits_prefix, bits_sym):
     w("")
 
 
-def emit_entry_prologue(w, entry_name, superbanks, rom_len):
-    w("static int %s(cpu65816_t *m, int64_t until, int32_t poll_at)" % entry_name)
+def emit_entry_prologue(w, entry_name, superbanks, rom_len, is_hot=False):
+    attr = "__attribute__((hot)) " if is_hot else ""
+    w("static %sint %s(cpu65816_t *m, int64_t until, int32_t poll_at)" % (attr, entry_name))
     w("{")
     w("    if (__builtin_expect(until <= m->clock || m->e != 0 || (m->p & PF_D) != 0 || !NAT_DP_FAST_OK(m->d), 0)) return NAT_RC_DECLINE;")
     for sb in superbanks:
@@ -1844,22 +2700,114 @@ def emit_entry_prologue(w, entry_name, superbanks, rom_len):
     w("    int64_t clock0 = m->clock;")
 
 
+def fnv1a_32(data):
+    h = 2166136261
+    for byte in data:
+        h = ((h ^ byte) * 16777619) & 0xFFFFFFFF
+    return h
+
+
+def verify_assembled_vs_rom(rom_img, valid, full_nodes, vrom_path):
+    vrom = Path(vrom_path).read_bytes()
+    if len(vrom) != USA_ROM_SIZE:
+        raise RuntimeError("verify-rom size mismatch: %d != %d" % (len(vrom), USA_ROM_SIZE))
+    vfnv = fnv1a_32(vrom)
+    if vfnv != USA_ROM_FNV1A:
+        raise RuntimeError("verify-rom FNV-1a mismatch: 0x%08X != 0x%08X" % (vfnv, USA_ROM_FNV1A))
+
+    n_valid = 0
+    for i, vf in enumerate(valid):
+        if vf:
+            n_valid += 1
+            if rom_img[i] != vrom[i]:
+                raise RuntimeError(
+                    "ASM vs ROM byte mismatch at $%06X: asm=0x%02X rom=0x%02X"
+                    % (0xC00000 + i, rom_img[i], vrom[i])
+                )
+
+    jt_checked = 0
+    for (bank, pc16, mx), (op, oper) in sorted(full_nodes.items()):
+        off = ((bank - 0xC0) << 16) | pc16
+        ln = insn_len(op, mx)
+        if not all(valid[off + j] for j in range(ln)):
+            raise RuntimeError("Translated insn at $%02X:%04X not fully assembled" % (bank, pc16))
+        if op != vrom[off] or oper != vrom[off + 1:off + ln]:
+            raise RuntimeError("Translated insn mismatch at $%02X:%04X" % (bank, pc16))
+        if op in (0x7C, 0xFC):
+            p16 = oper[0] | (oper[1] << 8)
+            jts = read_jump_table(rom_img, valid, bank, p16)
+            if not jts:
+                raise RuntimeError("Empty jump table for $%02X:%04X -> $%04X" % (bank, pc16, p16))
+            rom_base = (bank - 0xC0) << 16
+            for k in range(len(jts)):
+                o0 = rom_base + ((p16 + 2 * k) & 0xFFFF)
+                o1 = rom_base + ((p16 + 2 * k + 1) & 0xFFFF)
+                if valid[o0] == VALID_DW and valid[o1] == VALID_DW:
+                    if rom_img[o0] != vrom[o0] or rom_img[o1] != vrom[o1]:
+                        raise RuntimeError("Jump table mismatch at $%02X:%04X" % (bank, p16))
+                    jt_checked += 1
+
+    print(
+        "nativize: verified %d assembled bytes, %d translated nodes, %d jump-table words == %s (0 mismatches)"
+        % (n_valid, len(full_nodes), jt_checked, vrom_path),
+        file=sys.stderr,
+    )
+
+
+def export_hot_pcs(out_path, counts, mxmask, enter_ppb, norm_ppb):
+    lines = [
+        "# SA-1 PC execution profile (pc24 count mxmask enter_cov_ppb norm_hot_ppb)",
+    ]
+    ordered_pcs = sorted(
+        counts.keys(),
+        key=lambda pc: (enter_ppb.get(pc, COV_SCALE), -norm_ppb[pc], -counts[pc], pc),
+    )
+    for pc in ordered_pcs:
+        lines.append(
+            "sa1 %06X %d %02X %d %d"
+            % (pc, counts[pc], mxmask[pc], enter_ppb.get(pc, COV_SCALE), norm_ppb[pc])
+        )
+    Path(out_path).write_text("\n".join(lines) + "\n", encoding="utf-8")
+
+
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument("--rom", required=True)
+    ap.add_argument("--asm", help="Assemble banks $C0-$FF from Routine_Macros_SMRPG.asm (ROM-free)")
+    ap.add_argument("--rom", help="Read banks $C0-$FF from raw .sfc ROM image")
+    ap.add_argument("--verify-rom", help="Verify assembled bytes & translated blocks match .sfc byte-for-byte")
+    ap.add_argument("--export-pcs", help="Export compact ROM-free SA-1 hot PC table")
     ap.add_argument("--out", required=True)
     ap.add_argument("--coverage", type=float, default=0.92)
-    ap.add_argument("--hot-coverage", type=float, default=0.72)
+    ap.add_argument("--hot-coverage", type=float, default=0.75)
     ap.add_argument("hist", nargs="+")
     a = ap.parse_args()
 
-    rom = open(a.rom, "rb").read()
+    if not a.asm and not a.rom:
+        ap.error("one of --asm or --rom is required")
+
+    if a.asm:
+        rom, valid = assemble_disassembly(a.asm)
+        rom_fnv = USA_ROM_FNV1A
+        rom_size = USA_ROM_SIZE
+    else:
+        rom = Path(a.rom).read_bytes()
+        valid = None
+        rom_fnv = fnv1a_32(rom)
+        rom_size = len(rom)
+
     counts = collections.Counter()
     per_hist = []
     mxmask = collections.defaultdict(int)
+    pre_enter_ppb = {}
+    pre_norm_ppb = collections.Counter()
+    has_precomputed = False
+
     for path in a.hist:
         hc = collections.Counter()
-        for line in open(path):
+        file_is_pre = False
+        for line in open(path, encoding="utf-8"):
+            if not line or line[0] == "#":
+                continue
             f = line.split()
             if not f or f[0] != "sa1":
                 continue
@@ -1869,13 +2817,30 @@ def main():
             hc[pc] += cnt
             if len(f) > 3:
                 mxmask[pc] |= int(f[3], 16)
-        if hc:
+            if len(f) >= 6:
+                file_is_pre = True
+                has_precomputed = True
+                ep = int(f[4])
+                np = int(f[5])
+                if pc not in pre_enter_ppb or ep < pre_enter_ppb[pc]:
+                    pre_enter_ppb[pc] = ep
+                pre_norm_ppb[pc] += np
+        if hc and not file_is_pre:
             per_hist.append(hc)
+
     total = sum(counts.values())
+    if has_precomputed and not per_hist:
+        enter_ppb = pre_enter_ppb
+        norm_ppb = pre_norm_ppb
+    else:
+        enter_ppb, norm_ppb = compute_profile_tables(counts, per_hist)
+
+    if a.export_pcs:
+        export_hot_pcs(a.export_pcs, counts, mxmask, enter_ppb, norm_ppb)
 
     hot_cov = min(a.hot_coverage, a.coverage)
-    hot_covered, hot_nodes = select_nodes(rom, counts, per_hist, mxmask, hot_cov)
-    full_covered, full_nodes = select_nodes(rom, counts, per_hist, mxmask, a.coverage)
+    hot_covered, hot_nodes = select_nodes(rom, counts, enter_ppb, mxmask, hot_cov, valid)
+    full_covered, full_nodes = select_nodes(rom, counts, enter_ppb, mxmask, a.coverage, valid)
     # Ensure full_nodes is a strict superset of hot_nodes so deduplication is exact.
     for nd, val in hot_nodes.items():
         if nd not in full_nodes:
@@ -1883,13 +2848,23 @@ def main():
     full_pcs = {(nd[0] << 16) | nd[1] for nd in full_nodes}
     full_covered = sum(counts[pc] for pc in full_pcs)
 
+    if a.verify_rom:
+        if valid is None:
+            raise RuntimeError("--verify-rom requires --asm")
+        verify_assembled_vs_rom(rom, valid, full_nodes, a.verify_rom)
+
     hot_blocks, hot_leaders = build_blocks_from_nodes(hot_nodes, counts)
     cold_nodes = {nd: val for nd, val in full_nodes.items() if nd not in hot_nodes}
     cold_blocks, cold_leaders = build_blocks_from_nodes(cold_nodes, counts)
     all_full_leaders = hot_leaders | cold_leaders
 
-    hot_banks, hot_chunks = chunk_blocks_by_bank(hot_blocks, "nat_hot")
-    cold_banks, cold_chunks = chunk_blocks_by_bank(cold_blocks, "nat_cold")
+    hot_loc_ctx = (hot_nodes, rom, valid, norm_ppb, counts)
+    hot_banks, hot_chunks = chunk_blocks_by_bank(
+        hot_blocks, "nat_hot", max_per_fn=MAX_HOT_BLOCKS_PER_FN, locality_ctx=hot_loc_ctx
+    )
+    cold_banks, cold_chunks = chunk_blocks_by_bank(
+        cold_blocks, "nat_cold", max_per_fn=MAX_BLOCKS_PER_FN, locality_ctx=None
+    )
     full_banks = sorted(set(hot_banks) | set(cold_banks))
 
     superbanks = sorted({b & 0xF0 for b in full_banks})
@@ -1904,15 +2879,15 @@ def main():
     body = []
     w = body.append
 
-    # 1. Emit NAT_TIER_HOT functions & bitmaps first so all Old-3DS hot-tier
-    # code is packed contiguously at the beginning of .text without cold blocks.
+    # 1. Emit NAT_TIER_HOT functions & bitmaps with __attribute__((hot)) so all
+    # Old-3DS hot-tier code is packed contiguously in .text.hot by hotness/locality.
     dfe_s1, dfe_d1 = emit_chunk_functions(
         body, rom, max_rom_bank, hot_nodes, hot_banks, hot_chunks,
-        "H", hot_leaders, cold_leaders
+        "H", hot_leaders, cold_leaders, valid=valid, is_hot=True
     )
     emit_bitmaps(w, hot_banks, hot_leaders, "nat_hot_bits", "sa1_native_hot_bits")
 
-    emit_entry_prologue(w, "sa1_native_hot_entry", superbanks, len(rom))
+    emit_entry_prologue(w, "sa1_native_hot_entry", superbanks, rom_size, is_hot=True)
     w("    for (;;) {")
     w("        int rc;")
     w("        uint16_t cur_pc = m->pc;")
@@ -1952,11 +2927,11 @@ def main():
     # nat_hot_* for hot leaders so hot blocks are never duplicated in .text!).
     dfe_s2, dfe_d2 = emit_chunk_functions(
         body, rom, max_rom_bank, cold_nodes, cold_banks, cold_chunks,
-        "C", all_full_leaders, None
+        "C", all_full_leaders, None, valid=valid, is_hot=False
     )
     emit_bitmaps(w, full_banks, all_full_leaders, "nat_bits", "sa1_native_bits")
 
-    emit_entry_prologue(w, "sa1_native_entry", superbanks, len(rom))
+    emit_entry_prologue(w, "sa1_native_entry", superbanks, rom_size, is_hot=False)
     w("    for (;;) {")
     w("        int rc = NAT_RC_DECLINE;")
     w("        int64_t cprev = m->clock;")
@@ -2006,28 +2981,24 @@ def main():
     dfe_saved = dfe_s1 + dfe_s2
     dfe_defs = dfe_d1 + dfe_d2
 
+    src_desc = "third_party/disassembly" if a.asm else "ROM image"
     out = [
-        "/* Generated by tools/nativize.py from the user's ROM -- do not edit,",
-        " * do not commit (contains ROM bytes).",
+        "/* Generated by tools/nativize.py from %s -- do not edit." % src_desc,
         " * Full tier: %d insns in %d blocks (%d banks), %.1f%% of SA-1 insns." % (
             len(full_nodes), total_blocks, len(full_banks),
             100.0 * full_covered / max(1, total)),
-        " * Hot tier:  %d insns in %d blocks (%d banks), %.1f%% of SA-1 insns." % (
+        " * Hot tier:  %d insns in %d blocks (%d banks), %.1f%% of SA-1 insns. */" % (
             len(hot_nodes), len(hot_blocks), len(hot_banks),
             100.0 * hot_covered / max(1, total)),
-        " * ROM sha1 %s. */" % hashlib.sha1(rom).hexdigest(),
         '#include "core/native_gen.h"',
         "",
     ]
     out.extend(body)
 
-    h = 2166136261
-    for byte in rom:
-        h = ((h ^ byte) * 16777619) & 0xFFFFFFFF
-    out.append("const uint32_t sa1_native_rom_fnv = 0x%08Xu;" % h)
-    out.append("const uint32_t sa1_native_rom_size = %du;" % len(rom))
+    out.append("const uint32_t sa1_native_rom_fnv = 0x%08Xu;" % rom_fnv)
+    out.append("const uint32_t sa1_native_rom_size = 0x%Xu;" % rom_size)
 
-    open(a.out, "w").write("\n".join(out) + "\n")
+    open(a.out, "w", encoding="utf-8").write("\n".join(out) + "\n")
     print(
         "nativize: full=%d insns/%d blks (%.1f%%), hot=%d insns/%d blks (%.1f%%) of %d SA-1 insns, "
         "DFE %d/%d -> %s" % (

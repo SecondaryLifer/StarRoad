@@ -18,6 +18,11 @@ enum {
     NATIVE_AUTO = 3,
 };
 
+enum {
+    GPU_RENDER_OFF  = 0,
+    GPU_RENDER_AUTO = 1,
+};
+
 typedef struct {
     int  scale;        /* video_scale_t */
     bool show_fps;     /* small FPS readout on the bottom screen */
@@ -26,6 +31,7 @@ typedef struct {
     int  ff_mode;      /* ff_mode_t */
     bool widescreen;   /* field scenes 320 px wide (battles/menus stay 4:3) */
     int  native;       /* NATIVE_OFF / NATIVE_FULL / NATIVE_HOT / NATIVE_AUTO */
+    int  gpu_renderer; /* GPU_RENDER_OFF (software) / GPU_RENDER_AUTO (PICA200 GPU) */
 } settings_t;
 
 static inline int settings_resolve_native(int mode, bool new3ds) {

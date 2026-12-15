@@ -6,6 +6,9 @@
  * under ~2 KB instead of duplicating the 268 KB inlined 65c816 opcode switch. */
 #include "native_gen.h"
 
+#if !defined(__3DS__) && !defined(_3DS)
+#include <stdlib.h>
+#endif
 #include <string.h>
 
 /* Interpreter hooks defined in cpu65816.c. */
@@ -61,6 +64,13 @@ int cpu_native_init(const uint8_t *rom, size_t rom_size) {
     if (!sa1_native_banks || !&sa1_native_rom_size || !sa1_native_banks[0].fn ||
         rom_size != sa1_native_rom_size || fnv1a(rom, rom_size) != sa1_native_rom_fnv)
         return 0;
+#if !defined(__3DS__) && !defined(_3DS)
+    {
+        const char *env_tier = getenv("SMRPG_NATIVE_TIER");
+        if (env_tier && env_tier[0] == '2') s_native_tier = NAT_TIER_HOT;
+        else if (env_tier && env_tier[0] == '1') s_native_tier = NAT_TIER_FULL;
+    }
+#endif
     cpu_native_rom = rom;
     s_native_ready = 1;
     return apply_tier(s_native_tier);

@@ -29,6 +29,7 @@
 #include "core/snes.h"
 #include "platform/audio.h"
 #include "platform/dbg.h"
+#include "platform/gpu_ppu.h"
 #include "platform/input.h"
 #include "platform/save.h"
 #include "platform/savestate.h"
@@ -206,6 +207,7 @@ int main(int argc, char **argv) {
 
     const char *err = NULL;
     if (!video_init()) err = "video init failed";
+    bool gpu_ready = gpu_ppu_init();
     audio_init();
     ui_init();
     settings_load();
@@ -231,14 +233,18 @@ int main(int argc, char **argv) {
     if (err) dbg_log("[main] ERROR: %s", err);
     s_snes_for_hook = snes;
     aptHook(&s_apt_cookie, apt_hook, NULL);
-    dbg_log("[main] %s 3DS, renderer %s", new3ds ? "New" : "Old", render_mode_name(rmode));
+    dbg_log("[main] %s 3DS, renderer %s (GPU PPU %s)",
+            new3ds ? "New" : "Old", render_mode_name(rmode),
+            (gpu_ready && g_settings.gpu_renderer) ? "Auto" : "Off");
 
     ui_stats_t st = {0};
     game_state_t gs = {0}, prev_gs = {0};
     st.lines = 224;
+    st.speed_pct = 100.0f;
     st.error = err;
     st.new3ds = new3ds;
     st.render_mode = render_mode_name(rmode);
+    st.gpu_active = gpu_ready && g_settings.gpu_renderer != GPU_RENDER_OFF;
     st.native_available = snes_native_available() != 0;
     st.native_active = st.native_available && nat_tier != NATIVE_OFF;
 
@@ -249,9 +255,10 @@ int main(int argc, char **argv) {
     uint32_t shown_seq = ~0u;
     unsigned loop = 0, touch_boost = 0, skip_phase = 0;
     int inline_skip = 0;
+    int prev_gpu_cfg = g_settings.gpu_renderer;
     int bottom_dirty = 2;
     u64 ui_anim_until = 0;
-    bool ff_toggled = false, prev_ff = false;
+    bool ff_toggled = false, prev_ff = false, have_video_pic = false;
     u64 next_due = svcGetSystemTick();
     /* The bottom screen is ~1-2 ms of CPU per redraw (many small rects);
      * without core 2 it is only redrawn when dirty, throttled to every 4th
@@ -277,6 +284,10 @@ int main(int argc, char **argv) {
                 render_resync(snes);   /* worker idle; needed after a load */
                 bool ok = act.kind == UI_ACT_STATE_SAVE ? savestate_save(snes, act.slot)
                                                         : savestate_load(snes, act.slot);
+                if (ok && act.kind == UI_ACT_STATE_LOAD) {
+                    render_resync(snes);
+                    gpu_ppu_invalidate();
+                }
                 bool save = act.kind == UI_ACT_STATE_SAVE;
                 if (ok) snprintf(msg, sizeof msg, "%s slot %d", save ? "Saved to" : "Loaded", act.slot + 1);
                 else    snprintf(msg, sizeof msg, "%s slot %d failed", save ? "Save to" : "Load from", act.slot + 1);
@@ -321,6 +332,11 @@ int main(int argc, char **argv) {
             ws_on = g_settings.widescreen;
             render_set_widescreen(snes, ws_on ? WIDESCREEN_PAD : 0);
         }
+        if (g_settings.gpu_renderer != prev_gpu_cfg) {
+            prev_gpu_cfg = g_settings.gpu_renderer;
+            if (prev_gpu_cfg != GPU_RENDER_OFF) gpu_ppu_invalidate();
+            bottom_dirty = 2;
+        }
         int want_tier = settings_resolve_native(g_settings.native, new3ds);
         if (snes && want_tier != nat_tier) {
             nat_tier = want_tier;
@@ -342,6 +358,11 @@ int main(int argc, char **argv) {
             bottom_dirty = 2;
         }
 
+        snes_gpu_frame_t gpu_frame;
+        bool use_gpu_frame = false;
+        bool skipped_gpu_frame = false;
+        bool gpu_enabled = gpu_ready && g_settings.gpu_renderer != GPU_RENDER_OFF;
+
         u64 emu_t0 = svcGetSystemTick();
         if (snes) {
             int steps = ff ? g_settings.ff_speed : 1;
@@ -358,7 +379,11 @@ int main(int argc, char **argv) {
                 }
                 bool want = last;
                 int max_skip;
-                if (rmode == RENDER_INLINE) {
+                if (gpu_enabled) {
+                    max_skip = g_settings.frameskip == FRAMESKIP_AUTO ? 0 : g_settings.frameskip;
+                    if (max_skip > 0)
+                        want = want && (skip_phase++ % (unsigned)(max_skip + 1)) == 0;
+                } else if (rmode == RENDER_INLINE) {
                     max_skip = g_settings.frameskip == FRAMESKIP_AUTO ? inline_skip : g_settings.frameskip;
                 } else if (g_settings.frameskip == FRAMESKIP_AUTO) {
                     max_skip = 3;   /* the worker draws whenever it is free */
@@ -370,7 +395,25 @@ int main(int argc, char **argv) {
                 snes_run_frame(snes);
                 emu_ticks_acc += svcGetSystemTick() - t0;
                 emulated_in_sec++;
-                render_frame_done(snes, want, max_skip);
+                if (gpu_enabled) {
+                    if (want) {
+                        snes_take_gpu_frame(snes, &gpu_frame);
+                        gpu_ppu_note_dirty(gpu_frame.vram_dirty_blocks, gpu_frame.cgram_dirty_pals);
+                        if (gpu_ppu_can_render(snes, &gpu_frame)) {
+                            use_gpu_frame = true;
+                            render_notify_gpu_frame(snes, true);
+                        } else {
+                            render_frame_done(snes, true, max_skip);
+                        }
+                    } else if (st.gpu_active) {
+                        render_notify_gpu_frame(snes, false);
+                        if (last) skipped_gpu_frame = true;
+                    } else {
+                        render_frame_done(snes, false, max_skip);
+                    }
+                } else {
+                    render_frame_done(snes, want, max_skip);
+                }
                 audio_pump(snes, ff ? g_settings.ff_speed : 1);
                 save_tick(snes, snes_frame_count(snes));
                 if (s_rep_n && snes_frame_count(snes) % 500 == 0) {
@@ -393,7 +436,7 @@ int main(int argc, char **argv) {
             }
         }
         double busy_ms = (double)(svcGetSystemTick() - emu_t0) / TICKS_PER_MS;
-        if (rmode == RENDER_INLINE && g_settings.frameskip == FRAMESKIP_AUTO && !ff)
+        if (!gpu_enabled && rmode == RENDER_INLINE && g_settings.frameskip == FRAMESKIP_AUTO && !ff)
             inline_skip = auto_skip_inline(inline_skip, busy_ms);
 
         /* Pacing: wait for vsync when on time; when late, start drawing
@@ -404,15 +447,33 @@ int main(int argc, char **argv) {
         if (now > next_due + 2 * FRAME_TICKS) next_due = now;   /* far behind: re-sync */
         C3D_FrameBegin(late ? 0 : C3D_FRAME_SYNCDRAW);
 
-        uint32_t seq = 0;
-        int lines = 224, width = 256;
-        const uint16_t *pic = snes ? render_latest(&width, &lines, &seq) : NULL;
-        if (pic && seq != shown_seq) {
-            video_upload_rgb565(pic, width, lines);
-            shown_seq = seq;
-            frames_in_sec++;
+        if (snes && use_gpu_frame) {
+            int gw = 256, gl = 224;
+            if (gpu_ppu_render(snes, &gpu_frame, &gw, &gl)) {
+                video_use_tex(gpu_ppu_tex(), gw, gl);
+                have_video_pic = true;
+                if (!st.gpu_active) {
+                    st.gpu_active = true;
+                    bottom_dirty = 2;
+                }
+                frames_in_sec++;
+            }
+        } else if (snes && !skipped_gpu_frame) {
+            uint32_t seq = 0;
+            int lines = 224, width = 256;
+            const uint16_t *pic = render_latest(&width, &lines, &seq);
+            if (pic && seq != shown_seq) {
+                video_upload_rgb565(pic, width, lines);
+                shown_seq = seq;
+                have_video_pic = true;
+                frames_in_sec++;
+            }
+            if (st.gpu_active) {
+                st.gpu_active = false;
+                bottom_dirty = 2;
+            }
         }
-        video_draw(top, pic != NULL);
+        video_draw(top, have_video_pic);
         if (!snes) ui_draw_top_notice(top, err);
         if (touch_boost) bottom_dirty = 2;
         if (ui_anim_until) {
@@ -434,6 +495,7 @@ int main(int argc, char **argv) {
         if (elapsed_ms >= 1000.0) {
             const audio_stats_t *as = audio_stats();
             st.fps = (float)(frames_in_sec * 1000.0 / elapsed_ms);
+            st.speed_pct = (float)(emulated_in_sec * 1000.0 / elapsed_ms / 59.83 * 100.0);
             st.emu_ms = emulated_in_sec
                 ? (float)((double)emu_ticks_acc / TICKS_PER_MS / emulated_in_sec) : 0.0f;
             st.audio_on = as->enabled;
@@ -443,13 +505,14 @@ int main(int argc, char **argv) {
             st.drawn_pct = render_drawn_ratio() * 100.0f;
             bottom_dirty = 2;
             dbg_log("[stat] frame=%llu emu_ms=%.2f fps=%.1f speed=%.0f%% drawn=%.0f%% worker=%.2fms "
-                    "skip=%d lines=%d audio=%s queued=%lu dropped=%lu underruns=%lu",
+                    "skip=%d lines=%d audio=%s queued=%lu dropped=%lu underruns=%lu gpu=%s",
                     (unsigned long long)frame, (double)st.emu_ms, (double)st.fps,
-                    emulated_in_sec * 1000.0 / elapsed_ms / 60.0988 * 100.0,
+                    (double)st.speed_pct,
                     (double)st.drawn_pct, (double)st.worker_ms, inline_skip, st.lines,
                     as->enabled ? "on" : "off",
                     (unsigned long)as->submitted, (unsigned long)as->dropped,
-                    (unsigned long)as->underruns);
+                    (unsigned long)as->underruns,
+                    st.gpu_active ? "on" : "off");
             if (snes) {
                 snes_profile_t pr;
                 snes_profile(snes, &pr);
@@ -482,6 +545,7 @@ int main(int argc, char **argv) {
     portraits_fini();
     game_font_fini();
     audio_fini();
+    gpu_ppu_fini();
     video_fini();
     C2D_Fini();
     C3D_Fini();

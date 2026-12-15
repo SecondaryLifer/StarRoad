@@ -29,10 +29,11 @@ static bool s_native_avail;
 static bool s_new3ds;
 static bool s_has_error;
 
-/* Settings rows (PAGE_SETTINGS), top to bottom: 7 rows fit cleanly above TAB_Y=212. */
+/* Settings rows (PAGE_SETTINGS), top to bottom: 8 rows fit cleanly above TAB_Y=212. */
 enum {
     SET_SCREEN,
     SET_WIDE,
+    SET_RENDERER,
     SET_FRAMESKIP,
     SET_NATIVE,
     SET_FF_SPEED,
@@ -41,7 +42,7 @@ enum {
     SET_COUNT
 };
 #define SET_Y0   14
-#define SET_ROW  26
+#define SET_ROW  23
 
 /* Save-state page: one row per slot with Save / Load buttons. A button
  * arms on the first tap ("Sure?") and acts on a second tap within
@@ -422,6 +423,7 @@ static const char *setting_value(int row) {
     switch (row) {
     case SET_SCREEN: return video_scale_name(video_scale());
     case SET_WIDE:   return g_settings.widescreen ? "On" : "Off";
+    case SET_RENDERER: return g_settings.gpu_renderer ? "GPU: Auto" : "Software";
     case SET_FRAMESKIP:
         if (g_settings.frameskip == FRAMESKIP_AUTO) return "Auto";
         if (g_settings.frameskip == 0) return "Off";
@@ -451,15 +453,15 @@ static const char *setting_value(int row) {
 
 static void draw_settings(void) {
     static const char *const labels[SET_COUNT] = {
-        "Screen", "Widescreen", "Frame skip", "SA-1 native",
+        "Screen", "Widescreen", "Renderer", "Frame skip", "SA-1 native",
         "Fast forward", "ZR button", "FPS counter",
     };
     for (int i = 0; i < SET_COUNT; i++) {
         float y = SET_Y0 + i * SET_ROW;
         u32 vc = (i == SET_NATIVE && !s_native_avail) ? COL_DIM : COL_TEXT;
-        window(8, y, 304, SET_ROW - 4);
-        text(labels[i], 20, y + 5, COL_TEXT);
-        text_right(setting_value(i), 298, y + 5, vc);
+        window(8, y, 304, SET_ROW - 3);
+        text(labels[i], 20, y + 4, COL_TEXT);
+        text_right(setting_value(i), 298, y + 4, vc);
     }
     text_center("Tap a row to change it", SCR_W / 2.0f, SET_Y0 + SET_COUNT * SET_ROW, COL_DIM);
 }
@@ -671,7 +673,8 @@ static void draw_info(const ui_stats_t *st, const game_state_t *gs) {
     float y = 24;
 #define ROW(label, ...) do { snprintf(s, sizeof s, __VA_ARGS__); \
         text(label, 18, y, COL_TEXT); text_right(s, 300, y, COL_TEXT); y += 13; } while (0)
-    ROW("FPS", "%.1f%s", (double)st->fps, st->fast_forward ? " >>" : "");
+    ROW("FPS", "%.1f  %.0f%%%s", (double)st->fps, (double)st->speed_pct,
+        st->fast_forward ? " >>" : "");
     ROW("Emulation", "%.2f ms", (double)st->emu_ms);
     {
         int tier = st->native_active ? settings_resolve_native(g_settings.native, st->new3ds) : NATIVE_OFF;
@@ -681,7 +684,7 @@ static void draw_info(const ui_stats_t *st, const game_state_t *gs) {
         ROW("SA-1 engine", "%s", eng);
     }
     ROW("Console", "%s", st->new3ds ? "New 3DS" : "Old 3DS");
-    ROW("Renderer", "%s", st->render_mode ? st->render_mode : "?");
+    ROW("Renderer", "%s", st->gpu_active ? "GPU: PICA200" : (st->render_mode ? st->render_mode : "?"));
     ROW("Drawn frames", "%.0f%%  %.1f ms", (double)st->drawn_pct, (double)st->worker_ms);
     ROW("Frame", "%llu", (unsigned long long)st->frame);
     ROW("Lines", "%d", st->lines);
@@ -739,6 +742,9 @@ ui_action_t ui_tap(int x, int y) {
     switch (row) {
     case SET_SCREEN: g_settings.scale = (video_scale() + 1) % VIDEO_SCALE_COUNT; break;
     case SET_WIDE:   g_settings.widescreen = !g_settings.widescreen; break;
+    case SET_RENDERER:
+        g_settings.gpu_renderer = g_settings.gpu_renderer ? GPU_RENDER_OFF : GPU_RENDER_AUTO;
+        break;
     case SET_FRAMESKIP:   /* Auto, Off, 1, 2, 3, Auto, ... */
         g_settings.frameskip = g_settings.frameskip >= FRAMESKIP_MAX ? FRAMESKIP_AUTO
                                                                      : g_settings.frameskip + 1;
@@ -783,7 +789,9 @@ void ui_draw(C3D_RenderTarget *bottom, const game_state_t *gs, const ui_stats_t 
     draw_backdrop((float)SCR_W);
 
     if (s_page != PAGE_ITEMS && g_settings.show_fps) {
-        snprintf(s, sizeof s, "%.1f fps%s", (double)st->fps, st->fast_forward ? " >>" : "");
+        snprintf(s, sizeof s, "%.1f fps %.0f%%%s",
+                 (double)st->fps, (double)st->speed_pct,
+                 st->fast_forward ? " >>" : "");
         text_right(s, 310, 2, COL_TEXT);
     } else if (s_page != PAGE_ITEMS && st->fast_forward) {
         text_right(">>", 310, 2, COL_TEXT);

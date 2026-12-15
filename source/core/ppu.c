@@ -158,6 +158,9 @@ static inline void vram_write(ppu_t *p, unsigned addr, int hi, uint8_t val)
         p->dirty2[addr >> 3] = 1;
         p->dirty4[addr >> 4] = 1;
         p->dirty8[addr >> 5] = 1;
+        p->vram_dirty_gpu |= 1ULL << (addr >> 9);
+        p->vram_dirty_rppu |= 1ULL << (addr >> 9);
+        p->frame_mem_mut |= 2;
     }
 }
 
@@ -234,6 +237,10 @@ void ppu_reset(ppu_t *p)
     p->field = 0;
     p->time_over = p->range_over = 0;
     p->mos_vcounter = 0;
+    p->frame_mem_mut = 0;
+    p->cgram_dirty_gpu = 0xFFFFu;
+    p->vram_dirty_gpu = ~0ULL;
+    p->vram_dirty_rppu = ~0ULL;
 }
 
 /* Planar -> chunky: s_plane_lo[b] holds pixels 0-3 (one byte each, left
@@ -293,6 +300,9 @@ void ppu_init(ppu_t *p)
     memset(p->dirty8, 1, sizeof p->dirty8);
     p->win_dirty = 1;
     p->obj_dirty = 1;
+    p->cgram_dirty_gpu = 0xFFFFu;
+    p->vram_dirty_gpu = ~0ULL;
+    p->vram_dirty_rppu = ~0ULL;
     ppu_reset(p);
 }
 
@@ -343,10 +353,12 @@ void ppu_write(ppu_t *p, uint8_t reg, uint8_t val)
         if (a & 0x200) {
             p->oam[0x200 | (a & 0x1F)] = val;
             p->obj_dirty = 1;
+            p->frame_mem_mut |= 1;
         } else if (a & 1) {
             p->oam[a & ~1u] = p->oam_latch;
             p->oam[a] = val;
             p->obj_dirty = 1;
+            p->frame_mem_mut |= 1;
         }
         oam_set_first(p);   /* bsnes: first sprite tracks the live address */
         break;
@@ -404,7 +416,13 @@ void ppu_write(ppu_t *p, uint8_t reg, uint8_t val)
         if (!p->cg_ff) {
             p->cg_latch = val;
         } else {
-            p->cgram[p->cgadd] = (uint16_t)(((val & 0x7F) << 8) | p->cg_latch);
+            uint8_t idx = p->cgadd;
+            uint16_t nv = (uint16_t)(((val & 0x7F) << 8) | p->cg_latch);
+            if (p->cgram[idx] != nv) {
+                p->cgram[idx] = nv;
+                p->cgram_dirty_gpu |= (uint16_t)(1u << (idx >> 4));
+                if (idx != 0) p->frame_mem_mut |= 4;
+            }
             p->cgadd++;
         }
         p->cg_ff ^= 1;

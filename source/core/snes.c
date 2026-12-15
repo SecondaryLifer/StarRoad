@@ -4,6 +4,7 @@
 #include "snes_internal.h"
 #include "native.h"
 
+#include <stddef.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -82,7 +83,16 @@ static inline void plog_push(snes_t *s, uint32_t e) {
     s->plog[c][s->plog_len[c]++] = e;
 }
 
-void snes_plog_push(snes_t *s, uint32_t e) { plog_push(s, e); }
+void snes_plog_push(snes_t *s, uint32_t e) {
+    uint8_t b = (uint8_t)e;
+    switch (e >> 24) {
+    case PLOG_WSHDR:  ppu_ws_begin(&s->ppu, b & 0x3F, (int16_t)(uint16_t)(e >> 8), b >> 6); break;
+    case PLOG_WSCOL:  ppu_ws_column(&s->ppu, b, (int)(uint16_t)(e >> 8)); break;
+    case PLOG_WSDATA: ppu_ws_data(&s->ppu, (uint16_t)(e >> 8), b & 1); break;
+    default: break;
+    }
+    if (s->deferred) plog_push(s, e);
+}
 
 static inline void ppu_do_write(snes_t *s, uint8_t reg, uint8_t v) {
     ppu_write(&s->ppu, reg, v);
@@ -101,6 +111,9 @@ int snes_set_deferred_render(snes_t *s, int on) {
         if (!s->rppu) return -1;
         /* Same state as the live PPU at this point. */
         memcpy(s->rppu, &s->ppu, sizeof *s->rppu);
+        s->ppu.vram_dirty_rppu = 0;
+    } else if (on && s->rppu) {
+        snes_render_resync_fast(s);
     }
     s->deferred = on;
     s->plog_len[0] = s->plog_len[1] = 0;
@@ -150,13 +163,15 @@ void snes_render_job_run(const snes_render_job_t *job) {
 }
 
 int snes_set_widescreen(snes_t *s, int pad) {
-    if (!s->rppu) return -1;
     if (pad < 0) pad = 0;
     if (pad > PPU_WS_MAX) pad = PPU_WS_MAX;
     if (pad && !s->ws_pad) ws_reset(s);
     s->ws_pad = pad;
-    s->rppu->ws_pad = pad;
-    s->rppu->win_dirty = 1;          /* rebuild the wide window masks */
+    if (!pad) s->ppu.ws_frame = 0;
+    if (s->rppu) {
+        s->rppu->ws_pad = pad;
+        s->rppu->win_dirty = 1;          /* rebuild the wide window masks */
+    }
     if (s->rppu2) { s->rppu2->ws_pad = pad; s->rppu2->win_dirty = 1; }
     return 0;
 }
@@ -201,6 +216,9 @@ void snes_render_job_split(snes_t *s, snes_render_job_t *job, snes_render_job_t 
 
 void snes_render_resync(snes_t *s) {
     ppu_t *r[2] = { s->rppu, s->rppu2 };
+    s->ppu.vram_dirty_gpu = ~0ULL;
+    s->ppu.vram_dirty_rppu = ~0ULL;
+    s->ppu.cgram_dirty_gpu = 0xFFFFu;
     for (int i = 0; i < 2; i++) {
         if (!r[i]) continue;
         memcpy(r[i], &s->ppu, sizeof *r[i]);
@@ -208,8 +226,81 @@ void snes_render_resync(snes_t *s) {
         r[i]->win_dirty = 1;
         memset(r[i]->ws_ext, 0, sizeof r[i]->ws_ext);
     }
+    if (s->rppu) s->ppu.vram_dirty_rppu = 0;
     s->plog_len[0] = s->plog_len[1] = 0;
     s->plog_frame_at[0] = s->plog_frame_at[1] = 0;
+    s->gpu_can = 0;
+    s->gpu_nbands = 0;
+}
+
+void snes_drop_render_log(snes_t *s) {
+    int c = s->plog_cur;
+    s->plog_len[c] = 0;
+    s->plog_frame_at[c] = 0;
+}
+
+void snes_render_resync_fast(snes_t *s) {
+    ppu_t *r[2] = { s->rppu, s->rppu2 };
+    const ppu_t *src = &s->ppu;
+    const size_t reg_off = offsetof(ppu_t, cgram);
+    const size_t reg_len = offsetof(ppu_t, bright_lut) - reg_off;
+    uint64_t dirty = src->vram_dirty_rppu;
+    for (int i = 0; i < 2; i++) {
+        ppu_t *dst = r[i];
+        if (!dst) continue;
+        memcpy((uint8_t *)dst + reg_off, (const uint8_t *)src + reg_off, reg_len);
+        dst->ws_pad = s->ws_pad;
+        dst->obj_dirty = 1;
+        dst->win_dirty = 1;
+        dst->ws_fill_bg = -1;
+        dst->ws_frame = 0;
+        memset(dst->ws_ext, 0, sizeof dst->ws_ext);
+        uint64_t m = dirty;
+        while (m) {
+            int k = __builtin_ctzll(m);
+            m &= m - 1;
+            memcpy(&dst->vram[k * 512], &src->vram[k * 512], 512 * sizeof(uint16_t));
+            memset(&dst->dirty2[k * 64], 1, 64);
+            memset(&dst->dirty4[k * 32], 1, 32);
+            memset(&dst->dirty8[k * 16], 1, 16);
+        }
+    }
+    if (s->rppu) s->ppu.vram_dirty_rppu = 0;
+    s->plog_len[0] = s->plog_len[1] = 0;
+    s->plog_frame_at[0] = s->plog_frame_at[1] = 0;
+}
+
+void snes_take_gpu_frame(snes_t *s, snes_gpu_frame_t *out) {
+    if (!s || !out) return;
+    out->can_gpu = s->gpu_can && s->gpu_nbands > 0;
+    out->vis_lines = s->gpu_vis_lines ? s->gpu_vis_lines : ppu_visible_lines(&s->ppu);
+    out->ws_pad = (s->ws_pad > 0 && s->ppu.ws_frame) ? s->ws_pad : 0;
+    out->nbands = s->gpu_nbands;
+    if (s->gpu_nbands > 0)
+        memcpy(out->bands, s->gpu_bands, (size_t)s->gpu_nbands * sizeof(snes_gpu_band_t));
+    out->vram_dirty_blocks = s->ppu.vram_dirty_gpu;
+    out->cgram_dirty_pals = s->ppu.cgram_dirty_gpu;
+    if (out->can_gpu) {
+        s->ppu.vram_dirty_gpu = 0;
+        s->ppu.cgram_dirty_gpu = 0;
+    }
+}
+
+int snes_gpu_ws_layer(const snes_t *s, int bg, int16_t *tc0_out, uint64_t *have_out,
+                      const uint32_t **clear_out, const uint16_t (**entries_out)[32]) {
+    if (!s || bg < 0 || bg > 2 || s->ws_pad <= 0 || !s->ppu.ws_frame) return 0;
+    const ppu_ws_ext_t *e = &s->ppu.ws_ext[bg];
+    if (tc0_out) *tc0_out = e->tc0;
+    if (have_out) *have_out = e->have;
+    if (clear_out) *clear_out = e->clear;
+    if (entries_out) *entries_out = e->e;
+    if (e->ok) return 1;
+    if (e->wrap) return 2;
+    return 0;
+}
+
+const uint16_t *snes_gpu_backdrops(const snes_t *s) {
+    return s->ppu.gpu_backdrops;
 }
 
 const uint16_t *snes_render_framebuffer(const snes_t *s) {
@@ -1002,8 +1093,75 @@ void snes_run_frame(snes_t *s) {
     }
 }
 
+static void gpu_record_line(snes_t *s, int line, int *seen_active) {
+    ppu_t *p = &s->ppu;
+    p->gpu_backdrops[line - 1] = p->cgram[0];
+    if (!s->gpu_can) return;
+
+    int blank = (p->inidisp & 0x80) || ((p->inidisp & 0x0F) == 0);
+    if (*seen_active && p->frame_mem_mut) {
+        s->gpu_can = 0;
+        return;
+    }
+    if (!blank) {
+        if (!*seen_active) {
+            *seen_active = 1;
+            p->frame_mem_mut = 0;
+        }
+        if ((p->bgmode & 7) > 1 ||
+            (p->setini & 0x09) ||
+            ((p->mosaic & 0xF0) && (p->mosaic & (p->tm | p->ts) & 0x0F))) {
+            s->gpu_can = 0;
+            return;
+        }
+    }
+
+    snes_gpu_band_t cur;
+    memset(&cur, 0, sizeof cur);
+    if (blank) {
+        cur.inidisp = 0x80;
+    } else {
+        cur.inidisp = p->inidisp;
+        cur.obsel   = p->obsel;
+        cur.bgmode  = p->bgmode;
+        for (int i = 0; i < 4; i++) {
+            cur.bgsc[i] = p->bgsc[i];
+            cur.hofs[i] = (uint16_t)(p->hofs[i] & 0x3FFu);
+            cur.vofs[i] = (uint16_t)(p->vofs[i] & 0x3FFu);
+            cur.wh[i]   = p->wh[i];
+        }
+        cur.bgnba[0] = p->bgnba[0];
+        cur.bgnba[1] = p->bgnba[1];
+        cur.tm       = p->tm;
+        cur.ts       = p->ts;
+        cur.tmw      = p->tmw;
+        cur.tsw      = p->tsw;
+        cur.w12sel   = p->w12sel;
+        cur.w34sel   = p->w34sel;
+        cur.wobjsel  = p->wobjsel;
+        cur.wbglog   = p->wbglog;
+        cur.wobjlog  = p->wobjlog;
+        cur.cgwsel   = p->cgwsel;
+        cur.cgadsub  = p->cgadsub;
+        cur.fixed_color = p->fixed_color;
+    }
+
+    const size_t cmp_off = offsetof(snes_gpu_band_t, inidisp);
+    if (s->gpu_nbands > 0 &&
+        memcmp((const uint8_t *)&s->gpu_bands[s->gpu_nbands - 1] + cmp_off,
+               (const uint8_t *)&cur + cmp_off, sizeof(cur) - cmp_off) == 0) {
+        s->gpu_bands[s->gpu_nbands - 1].y1 = (uint16_t)line;
+    } else if (s->gpu_nbands < SNES_GPU_MAX_BANDS) {
+        cur.y0 = cur.y1 = (uint16_t)line;
+        s->gpu_bands[s->gpu_nbands++] = cur;
+    } else {
+        s->gpu_can = 0;
+    }
+}
+
 static void run_frame_inner(snes_t *s) {
     int vis = ppu_visible_lines(&s->ppu);
+    int seen_active = 0;
     s->frame_base = s->cpu.clock;
     for (int line = 0; line < LINES_PER_FRAME; line++) {
         s->vcounter = line;
@@ -1015,14 +1173,20 @@ static void run_frame_inner(snes_t *s) {
             if (s->deferred) {
                 s->plog_frame_at[s->plog_cur] = s->plog_len[s->plog_cur];
                 plog_push(s, PLOG(PLOG_FRAME, 0, 0));
-                if (s->ws_pad && s->rppu) ws_capture(s);
             }
+            if (s->ws_pad > 0) ws_capture(s);
+            else s->ppu.ws_frame = 0;
+            s->gpu_can = 1;
+            s->gpu_nbands = 0;
+            s->gpu_vis_lines = vis;
+            s->ppu.frame_mem_mut = 0;
             hdma_init(s);
         }
-        if (line >= 1 && line <= vis && s->deferred) {
-            plog_push(s, PLOG(PLOG_LINE, line >> 8, line & 0xFF));
-        } else if (line >= 1 && line <= vis) {
-            if (s->prof_tick) {
+        if (line >= 1 && line <= vis) {
+            gpu_record_line(s, line, &seen_active);
+            if (s->deferred) {
+                plog_push(s, PLOG(PLOG_LINE, line >> 8, line & 0xFF));
+            } else if (s->prof_tick) {
                 uint64_t t0 = s->prof_tick();
                 ppu_render_line(&s->ppu, line);
                 s->prof.ppu += s->prof_tick() - t0;
@@ -1142,6 +1306,8 @@ void snes_reset(snes_t *s) {
     s->wram_addr = 0;
     s->htime = s->vtime = 0x1FF;
     s->frames = 0;
+    s->gpu_can = 0;
+    s->gpu_nbands = 0;
     ppu_reset(&s->ppu);
     apu_reset(&s->apu);
     sa1_power(s);

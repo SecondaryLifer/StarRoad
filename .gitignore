@@ -22,7 +22,7 @@ __pycache__/
 *.pyc
 .pytest_cache/
 
-# Generated transpiler / SA-1 AOT output (contains ROM-derived constants)
+# Generated transpiler / SA-1 AOT output (rebuilt by 'make native' from disassembly)
 source/game/generated/*
 !source/game/generated/.gitkeep
 

@@ -169,6 +169,14 @@ typedef struct ppu {
     int      ws_frame;               /* this frame is drawn wide */
     uint32_t win_mask_ws[6][PPU_WS_STRIDE / 32];   /* x + PPU_WS_MAX */
     uint8_t  win_any_ws;
+
+    /* Delta dirty masks and per-frame GPU tracking (after tc2: skipped by
+     * save states and reset to all-dirty on init/reset/resync). */
+    uint8_t  frame_mem_mut;          /* mid-frame OAM/VRAM/CGRAM[1..255] write flag */
+    uint16_t cgram_dirty_gpu;
+    uint64_t vram_dirty_gpu;
+    uint64_t vram_dirty_rppu;
+    uint16_t gpu_backdrops[240];
 } ppu_t;
 
 void    ppu_init(ppu_t *p);

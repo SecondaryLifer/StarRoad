@@ -1,11 +1,11 @@
-STAR ROAD 0.1.0
+STAR ROAD 0.2.0
 ===============
 
 A fan-made 3DS app that runs Super Mario RPG: Legend of the Seven Stars
 (SNES, 1996). It does NOT contain the game: you need your own copy, dumped
 from your own cartridge. Not affiliated with Nintendo or Square Enix.
 
-This is an early release (0.1.0). Expect bugs; please report them (see the end).
+This is an early release (0.2.0). Expect bugs; please report them (see the end).
 
 
 WHAT YOU NEED
@@ -47,9 +47,9 @@ Bottom screen (touch):
   Items    your items and spare equipment
   States   3 save-state slots (tap twice to save/load). Loading a state
            never undoes saves you made in the game.
-  Options  screen mode, widescreen (experimental), frame skip,
-           fast-forward speed, ZR mode, FPS counter
-  Info     console, speed and frame numbers (useful for bug reports)
+  Options  screen mode, widescreen (experimental), renderer (GPU / Software),
+           frame skip, SA-1 native mode, fast-forward speed, ZR mode, FPS counter
+  Info     console, renderer, speed and frame numbers (useful for bug reports)
 
 In-game saves are stored in sd:/3ds/StarRoad/save.srm.
 
@@ -57,18 +57,27 @@ In-game saves are stored in sd:/3ds/StarRoad/save.srm.
 OLD 3DS vs NEW 3DS
 ------------------
 * New 3DS / New 2DS: full speed, 60 fps.
-* Old 3DS / 2DS: the game runs at full speed in normal play, drawing about
-  20 frames per second (frames are skipped, the game isn't slowed down).
-  Palette fades and the intro over Bowser's Keep can be slower for a
-  second or two. Widescreen costs a little extra on the Old 3DS.
+* Old 3DS / 2DS: normal play, battles, menus and the opening Peach intro now
+  draw on the 3DS GPU (up to 60 fps at full speed), with translated SA-1
+  native code active ("Auto: Hot"). Mode 7 scenes (the title sword, Bowser's
+  Keep flyover and the world map) switch automatically to CPU drawing at
+  around 30 drawn fps without stalling gameplay. Real Old 3DS reports are
+  still very helpful while we keep tuning for console hardware.
 
 
-CHANGES IN 0.1.0
+CHANGES IN 0.2.0
 ----------------
-* Faster drawing on the New 3DS with widescreen (both extra cores draw).
-* Sound keeps playing during fast forward.
-* Party HP and flowers update live during battles.
-* Widescreen no longer cuts off the save box and other text boxes.
+* Hardware 3DS GPU (PICA200) renderer for normal rooms, widescreen field
+  play, battles, menus and the opening intro, with automatic fallback to
+  CPU drawing on Mode 7 scenes.
+* Translated SA-1 native code is now included in the ROM-free release
+  ("Auto: Hot" on Old 3DS, "Auto: Full" on New 3DS -- fixes "SA-1 native: N/A"
+  in 0.1.0), built directly from the open-source disassembly with zero ROM
+  data inside.
+* Major Old 3DS speed & cache fixes: Core 0 never stalls waiting on Core 1,
+  the 65c816 CPU interpreter fits inside the Old 3DS 16 KB instruction cache,
+  and the 64 KB software colour lookup table was replaced with register math.
+* The FPS overlay and Info tab now show both drawn FPS and actual game speed %.
 
 
 KNOWN ISSUES

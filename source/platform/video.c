@@ -13,6 +13,7 @@
 #define SCREEN_TOP_H 240
 
 static C3D_Tex   s_tex;
+static C3D_Tex  *s_cur_tex = &s_tex;
 static bool      s_tex_ok;
 static Tex3DS_SubTexture s_sub;
 static int       s_lines = 224;
@@ -79,10 +80,22 @@ void video_upload_rgb565(const uint16_t *src, int width, int lines) {
     if (width > TEX_W) width = TEX_W;
     s_lines = lines;
     s_width = width;
+    s_cur_tex = &s_tex;
     GSPGPU_FlushDataCache(src, TEX_W * TEX_H * sizeof(uint16_t));
     C3D_SyncDisplayTransfer((u32 *)src, GX_BUFFER_DIM(TEX_W, TEX_H),
                             (u32 *)s_tex.data, GX_BUFFER_DIM(TEX_W, TEX_H),
                             TRANSFER_FLAGS);
+}
+
+void video_use_tex(C3D_Tex *tex, int width, int lines) {
+    if (!tex) return;
+    if (lines < 1) lines = 1;
+    if (lines > SCREEN_TOP_H) lines = SCREEN_TOP_H;
+    if (width < 1) width = 1;
+    if (width > TEX_W) width = TEX_W;
+    s_lines = lines;
+    s_width = width;
+    s_cur_tex = tex;
 }
 
 video_scale_t video_scale(void) {
@@ -100,7 +113,8 @@ const char *video_scale_name(video_scale_t m) {
 }
 
 void video_draw(C3D_RenderTarget *top, bool have_frame) {
-    if (!s_tex_ok || !have_frame) {
+    C3D_Tex *src_tex = s_cur_tex ? s_cur_tex : &s_tex;
+    if ((!s_tex_ok && src_tex == &s_tex) || !have_frame) {
         C2D_TargetClear(top, C2D_Color32(0, 0, 0, 0xFF));
         C2D_SceneBegin(top);
         return;
@@ -111,7 +125,7 @@ void video_draw(C3D_RenderTarget *top, bool have_frame) {
     s_sub.right  = (float)s_width / (float)TEX_W;
     s_sub.top    = 1.0f;
     s_sub.bottom = 1.0f - (float)s_lines / (float)TEX_H;
-    C2D_Image img = { &s_tex, &s_sub };
+    C2D_Image img = { src_tex, &s_sub };
 
     video_scale_t scale = video_scale();
     if (scale == VIDEO_SCALE_1_1 || !s_big_target) {

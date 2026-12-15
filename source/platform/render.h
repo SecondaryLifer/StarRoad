@@ -37,11 +37,18 @@ render_mode_t render_mode(void);
 /* Core 1 share granted by APT in percent (RENDER_CORE1 only). */
 int render_core1_percent(void);
 
-/* Call once after each snes_run_frame(). want_picture = false marks a frame
- * that won't be shown anyway (fast-forward), so it is never drawn.
- * max_skip bounds how many frames in a row may go undrawn when the
- * renderer can't keep up (inline: the fixed skip between drawn frames). */
+/* Call once after each snes_run_frame() handled by the software renderer.
+ * want_picture = false marks a frame that won't be shown anyway
+ * (fast-forward), so it is never drawn. max_skip bounds how many frames in
+ * a row may go undrawn when the renderer can't keep up (inline: the fixed
+ * skip between drawn frames). */
 void render_frame_done(snes_t *s, bool want_picture, int max_skip);
+
+/* Call instead of render_frame_done() when the GPU PPU rendered (or skipped
+ * during fast-forward) the frame: drops the software render log without
+ * waking the worker thread and flags a fast resync for the next software
+ * fallback frame. */
+void render_notify_gpu_frame(snes_t *s, bool drawn);
 
 /* Newest finished picture: width (256, or wider in widescreen) x lines
  * RGB565, VIDEO_TEX_W stride, in linear memory (ready for

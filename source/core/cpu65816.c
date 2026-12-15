@@ -8,6 +8,8 @@
 #include "cpu65816_impl.h"
 #include "native.h"
 
+#include <stddef.h>
+
 void cpu_init(cpu65816_t *c) {
     void *ctx = c->ctx;
     uint8_t (*r)(void *, uint32_t) = c->read_io;
@@ -26,7 +28,82 @@ void cpu_init(cpu65816_t *c) {
     c->io_cost = 6;
 }
 
-void cpu_reset(cpu65816_t *c) {
+#if defined(__GNUC__) && !defined(__clang__)
+#define COLD_SIZE __attribute__((noinline, optimize("Os")))
+#else
+#define COLD_SIZE __attribute__((noinline))
+#endif
+
+/* Compact bus/stack helpers for cold functions (avoiding always_inline). */
+static COLD_SIZE uint8_t cold_rd8(cpu65816_t *m, int32_t *b, uint32_t a) {
+    uint64_t r = cpu_rd8_slow(m, *b, a, m->mdr);
+    *b = (int32_t)(r >> 32);
+    return (uint8_t)r;
+}
+
+static COLD_SIZE void cold_wr8(cpu65816_t *m, int32_t *b, uint32_t a, uint8_t v) {
+    *b = cpu_wr8_slow(m, *b, a, v);
+}
+
+static COLD_SIZE uint16_t cold_rd16(cpu65816_t *m, int32_t *b, uint32_t a, int wrap) {
+    uint64_t r = cpu_rd16_slow(m, *b, a, (uint32_t)m->mdr | ((uint32_t)(wrap != 0) << 8));
+    *b = (int32_t)(r >> 32);
+    return (uint16_t)r;
+}
+
+static COLD_SIZE uint8_t cold_fetch8(cpu65816_t *m, int32_t *b) {
+    uint8_t v = cold_rd8(m, b, ((uint32_t)m->pb << 16) | m->pc);
+    m->pc++;
+    return v;
+}
+
+static COLD_SIZE uint16_t cold_fetch16(cpu65816_t *m, int32_t *b) {
+    uint16_t lo = cold_fetch8(m, b);
+    return (uint16_t)(lo | ((uint16_t)cold_fetch8(m, b) << 8));
+}
+
+static COLD_SIZE void cold_push8(cpu65816_t *m, int32_t *b, uint8_t v) {
+    cold_wr8(m, b, m->s, v);
+    m->s = m->e ? (uint16_t)(0x0100 | ((m->s - 1) & 0xFF)) : (uint16_t)(m->s - 1);
+}
+
+static COLD_SIZE uint8_t cold_pull8(cpu65816_t *m, int32_t *b) {
+    m->s = m->e ? (uint16_t)(0x0100 | ((m->s + 1) & 0xFF)) : (uint16_t)(m->s + 1);
+    return cold_rd8(m, b, m->s);
+}
+
+static COLD_SIZE void cold_push16n(cpu65816_t *m, int32_t *b, uint16_t v) {
+    uint16_t s = (uint16_t)(m->s - 1);
+    m->s = (uint16_t)(m->s - 2);
+    *b = cpu_wr16_rmw_slow(m, *b, s, (uint32_t)v | (1u << 16));
+    if (m->e) m->s = (uint16_t)(0x0100 | (m->s & 0xFF));
+}
+
+static COLD_SIZE void cold_p_changed(cpu65816_t *m) {
+    if (m->e) m->p |= PF_M | PF_X;
+    if (m->p & PF_X) { m->x &= 0xFF; m->y &= 0xFF; }
+}
+
+static COLD_SIZE void cold_interrupt(cpu65816_t *m, int32_t *b, uint16_t vec_native, uint16_t vec_emu, int brk) {
+    if (!m->e) cold_push8(m, b, m->pb);
+    cold_push8(m, b, (uint8_t)(m->pc >> 8));
+    cold_push8(m, b, (uint8_t)m->pc);
+    uint8_t p = m->p;
+    if (m->e) p = brk ? (uint8_t)(p | 0x10) : (uint8_t)(p & ~0x10);
+    cold_push8(m, b, p);
+    m->p = (uint8_t)((m->p | PF_I) & ~PF_D);
+    m->pb = 0;
+    uint16_t vec = m->e ? vec_emu : vec_native;
+    uint16_t target;
+    if (m->vector_hook && m->vector_hook(m->ctx, vec, &target)) {
+        *b -= 2 * (m->rcost[0] & ~CPU_SHARED);
+    } else {
+        target = cold_rd16(m, b, vec, 0);
+    }
+    m->pc = target;
+}
+
+COLD_SIZE void cpu_reset(cpu65816_t *c) {
     c->e = 1;
     c->p = PF_M | PF_X | PF_I;
     c->d = 0;
@@ -42,10 +119,11 @@ void cpu_reset(cpu65816_t *c) {
     if (c->vector_hook && c->vector_hook(c->ctx, 0xFFFC, &target)) {
         c->pc = target;
     } else {
-        core_t k;
-        core_load(&k, c, c->clock + 1000);
-        target = rd16(&k, 0xFFFC, 0);
-        core_store(&k, c);
+        int64_t until = c->clock + 1000;
+        int32_t b = 1000;
+        c->clock = until;
+        target = cold_rd16(c, &b, 0xFFFC, 0);
+        c->clock = until - b;
         c->pc = target;
     }
 }
@@ -78,7 +156,7 @@ __attribute__((noinline)) void cpu_io_write(cpu65816_t *m, int64_t now, uint32_t
  * (at time `now`, the start of its next iteration). The first time, keep
  * spinning one more iteration to measure the period; the second time,
  * sleep (4 = watch) with the period recorded. */
-int cpu_spin_check(cpu65816_t *m, int64_t now, uint32_t key) {
+COLD_SIZE int cpu_spin_check(cpu65816_t *m, int64_t now, uint32_t key) {
     if (m->spin_armed && m->spin_key == key) {
         int64_t p = now - m->spin_t0;
         if (p > 0 && p < 512) {
@@ -99,7 +177,311 @@ __attribute__((noinline)) void cpu_sync_shared(cpu65816_t *m, int64_t now) {
     if (m->sync_hook) m->sync_hook(m->ctx, now);
 }
 
-int cpu_idle_loop(cpu65816_t *m, uint8_t pb, uint16_t d, uint8_t db, uint8_t p, uint16_t target, uint16_t branch_pc) {
+COLD_SIZE uint64_t cpu_rd8_slow(cpu65816_t *m, int32_t budget, uint32_t a, uint8_t mdr) {
+    int64_t until = m->clock;
+    uint32_t pg = (a >> 12) & (CPU_PAGES - 1);
+    uint8_t cost = m->rcost[pg];
+    int64_t now = until - budget + (cost & (uint8_t)~CPU_SHARED);
+    m->clock = now;
+    if (cost & CPU_SHARED) cpu_sync_shared(m, now);
+    const uint8_t *p = m->rpage[pg];
+    uint8_t v = (p != NULL) ? p[a & 0xFFF] : cpu_io_read(m, now, mdr, a);
+    m->mdr = v;
+    int32_t nb = (int32_t)(until - m->clock);
+    m->clock = until;
+    return ((uint64_t)(uint32_t)nb << 32) | v;
+}
+
+COLD_SIZE int32_t cpu_wr8_slow(cpu65816_t *m, int32_t budget, uint32_t a, uint8_t v) {
+    int64_t until = m->clock;
+    uint32_t pg = (a >> 12) & (CPU_PAGES - 1);
+    uint8_t cost = m->rcost[pg];
+    int64_t now = until - budget + (cost & (uint8_t)~CPU_SHARED);
+    m->clock = now;
+    if (cost & CPU_SHARED) cpu_sync_shared(m, now);
+    uint8_t *p = m->wpage[pg];
+    m->mdr = v;
+    if (p != NULL) p[a & 0xFFF] = v;
+    else cpu_io_write(m, now, a, v);
+    int32_t nb = (int32_t)(until - m->clock);
+    m->clock = until;
+    return nb;
+}
+
+COLD_SIZE uint64_t cpu_rd16_slow(cpu65816_t *m, int32_t budget, uint32_t a, uint32_t mdr_wrap) {
+    uint64_t r0 = cpu_rd8_slow(m, budget, a, (uint8_t)mdr_wrap);
+    uint32_t a2 = (mdr_wrap >> 8) ? ((a & 0xFF0000u) | ((a + 1u) & 0xFFFFu)) : ((a + 1u) & 0xFFFFFFu);
+    uint64_t r1 = cpu_rd8_slow(m, (int32_t)(r0 >> 32), a2, (uint8_t)r0);
+    return (r1 & 0xFFFFFFFF00000000ULL) | ((uint16_t)((uint8_t)r0 | ((uint16_t)(uint8_t)r1 << 8)));
+}
+
+COLD_SIZE int32_t cpu_wr16_slow(cpu65816_t *m, int32_t budget, uint32_t a, uint32_t v_wrap) {
+    uint16_t v = (uint16_t)v_wrap;
+    uint32_t a2 = (v_wrap >> 16) ? ((a & 0xFF0000u) | ((a + 1u) & 0xFFFFu)) : ((a + 1u) & 0xFFFFFFu);
+    budget = cpu_wr8_slow(m, budget, a, (uint8_t)v);
+    return cpu_wr8_slow(m, budget, a2, (uint8_t)(v >> 8));
+}
+
+COLD_SIZE int32_t cpu_wr16_rmw_slow(cpu65816_t *m, int32_t budget, uint32_t a, uint32_t v_wrap) {
+    uint16_t v = (uint16_t)v_wrap;
+    uint32_t a2 = (v_wrap >> 16) ? ((a & 0xFF0000u) | ((a + 1u) & 0xFFFFu)) : ((a + 1u) & 0xFFFFFFu);
+    budget = cpu_wr8_slow(m, budget, a2, (uint8_t)(v >> 8));
+    return cpu_wr8_slow(m, budget, a, (uint8_t)v);
+}
+
+COLD_SIZE uint64_t cpu_fetch16_slow(cpu65816_t *m, int32_t budget, uint32_t pb_mdr, uint16_t pc) {
+    uint32_t bank = (pb_mdr & 0xFFu) << 16;
+    uint64_t r0 = cpu_rd8_slow(m, budget, bank | pc, (uint8_t)(pb_mdr >> 8));
+    uint64_t r1 = cpu_rd8_slow(m, (int32_t)(r0 >> 32), bank | (uint16_t)(pc + 1u), (uint8_t)r0);
+    return (r1 & 0xFFFFFFFF00000000ULL) | ((uint16_t)((uint8_t)r0 | ((uint16_t)(uint8_t)r1 << 8)));
+}
+
+COLD_SIZE uint64_t cpu_fetch24_slow(cpu65816_t *m, int32_t budget, uint32_t pb_mdr, uint16_t pc) {
+    uint32_t bank = (pb_mdr & 0xFFu) << 16;
+    uint64_t r0 = cpu_rd8_slow(m, budget, bank | pc, (uint8_t)(pb_mdr >> 8));
+    uint64_t r1 = cpu_rd8_slow(m, (int32_t)(r0 >> 32), bank | (uint16_t)(pc + 1u), (uint8_t)r0);
+    uint64_t r2 = cpu_rd8_slow(m, (int32_t)(r1 >> 32), bank | (uint16_t)(pc + 2u), (uint8_t)r1);
+    uint32_t v = (uint32_t)(uint8_t)r0 | ((uint32_t)(uint8_t)r1 << 8) | ((uint32_t)(uint8_t)r2 << 16);
+    return (r2 & 0xFFFFFFFF00000000ULL) | v;
+}
+
+COLD_SIZE int32_t cpu_push16_emu_slow(cpu65816_t *m, int32_t budget, uint16_t s, uint16_t v) {
+    budget = cpu_wr8_slow(m, budget, s, (uint8_t)(v >> 8));
+    s = (uint16_t)(0x0100u | ((s - 1u) & 0xFFu));
+    return cpu_wr8_slow(m, budget, s, (uint8_t)v);
+}
+
+COLD_SIZE uint64_t cpu_pull16_emu_slow(cpu65816_t *m, int32_t budget, uint16_t s, uint8_t mdr) {
+    s = (uint16_t)(0x0100u | ((s + 1u) & 0xFFu));
+    uint64_t r0 = cpu_rd8_slow(m, budget, s, mdr);
+    s = (uint16_t)(0x0100u | ((s + 1u) & 0xFFu));
+    uint64_t r1 = cpu_rd8_slow(m, (int32_t)(r0 >> 32), s, (uint8_t)r0);
+    return (r1 & 0xFFFFFFFF00000000ULL) | ((uint16_t)((uint8_t)r0 | ((uint16_t)(uint8_t)r1 << 8)));
+}
+
+COLD_SIZE uint32_t cpu_adc8_bcd(uint8_t a, uint8_t data, uint8_t p) {
+    int cf = p & PF_C;
+    int r = (a & 0x0F) + (data & 0x0F) + cf;
+    if (r > 0x09) r += 0x06;
+    cf = r > 0x0F;
+    r = (a & 0xF0) + (data & 0xF0) + (cf << 4) + (r & 0x0F);
+    uint8_t v = (~(a ^ data) & (a ^ r) & 0x80) ? PF_V : 0;
+    if (r > 0x9F) r += 0x60;
+    uint8_t res = (uint8_t)r;
+    p = (uint8_t)((p & ~(PF_N | PF_V | PF_Z | PF_C)) | v | (r > 0xFF ? PF_C : 0) |
+                  (res & 0x80) | (res ? 0 : PF_Z));
+    return ((uint32_t)p << 16) | res;
+}
+
+COLD_SIZE uint32_t cpu_adc16_bcd(uint16_t a, uint16_t data, uint8_t p) {
+    int cf = p & PF_C;
+    int r = (a & 0x000F) + (data & 0x000F) + cf;
+    if (r > 0x0009) r += 0x0006;
+    cf = r > 0x000F;
+    r = (a & 0x00F0) + (data & 0x00F0) + (cf << 4) + (r & 0x000F);
+    if (r > 0x009F) r += 0x0060;
+    cf = r > 0x00FF;
+    r = (a & 0x0F00) + (data & 0x0F00) + (cf << 8) + (r & 0x00FF);
+    if (r > 0x09FF) r += 0x0600;
+    cf = r > 0x0FFF;
+    r = (a & 0xF000) + (data & 0xF000) + (cf << 12) + (r & 0x0FFF);
+    uint8_t v = (~(a ^ data) & (a ^ r) & 0x8000) ? PF_V : 0;
+    if (r > 0x9FFF) r += 0x6000;
+    uint16_t res = (uint16_t)r;
+    p = (uint8_t)((p & ~(PF_N | PF_V | PF_Z | PF_C)) | v | (r > 0xFFFF ? PF_C : 0) |
+                  ((res >> 8) & 0x80) | (res ? 0 : PF_Z));
+    return ((uint32_t)p << 16) | res;
+}
+
+COLD_SIZE uint32_t cpu_sbc8_bcd(uint8_t a, uint8_t data, uint8_t p) {
+    int cf = p & PF_C;
+    uint8_t nd = (uint8_t)~data;
+    int r = (a & 0x0F) + (nd & 0x0F) + cf;
+    if (r <= 0x0F) r -= 0x06;
+    cf = r > 0x0F;
+    r = (a & 0xF0) + (nd & 0xF0) + (cf << 4) + (r & 0x0F);
+    uint8_t v = (~(a ^ nd) & (a ^ r) & 0x80) ? PF_V : 0;
+    if (r <= 0xFF) r -= 0x60;
+    uint8_t res = (uint8_t)r;
+    p = (uint8_t)((p & ~(PF_N | PF_V | PF_Z | PF_C)) | v | (r > 0xFF ? PF_C : 0) |
+                  (res & 0x80) | (res ? 0 : PF_Z));
+    return ((uint32_t)p << 16) | res;
+}
+
+COLD_SIZE uint32_t cpu_sbc16_bcd(uint16_t a, uint16_t data, uint8_t p) {
+    int cf = p & PF_C;
+    uint16_t nd = (uint16_t)~data;
+    int r = (a & 0x000F) + (nd & 0x000F) + cf;
+    if (r <= 0x000F) r -= 0x0006;
+    cf = r > 0x000F;
+    r = (a & 0x00F0) + (nd & 0x00F0) + (cf << 4) + (r & 0x000F);
+    if (r <= 0x00FF) r -= 0x0060;
+    cf = r > 0x00FF;
+    r = (a & 0x0F00) + (nd & 0x0F00) + (cf << 8) + (r & 0x00FF);
+    if (r <= 0x0FFF) r -= 0x0600;
+    cf = r > 0x0FFF;
+    r = (a & 0xF000) + (nd & 0xF000) + (cf << 12) + (r & 0x0FFF);
+    uint8_t v = (~(a ^ nd) & (a ^ r) & 0x8000) ? PF_V : 0;
+    if (r <= 0xFFFF) r -= 0x6000;
+    uint16_t res = (uint16_t)r;
+    p = (uint8_t)((p & ~(PF_N | PF_V | PF_Z | PF_C)) | v | (r > 0xFFFF ? PF_C : 0) |
+                  ((res >> 8) & 0x80) | (res ? 0 : PF_Z));
+    return ((uint32_t)p << 16) | res;
+}
+
+COLD_SIZE void cpu_do_cold_op(cpu65816_t *m, int64_t until, uint8_t op) {
+    int32_t b = (int32_t)(until - m->clock);
+    m->clock = until;
+    switch (op) {
+    case 0x00: (void)cold_fetch8(m, &b); cold_interrupt(m, &b, 0xFFE6, 0xFFFE, 1); break;
+    case 0x02: (void)cold_fetch8(m, &b); cold_interrupt(m, &b, 0xFFE4, 0xFFF4, 1); break;
+    case 0x40: {
+        b -= 2 * m->io_cost;
+        m->p = cold_pull8(m, &b);
+        cold_p_changed(m);
+        uint16_t lo = cold_pull8(m, &b);
+        m->pc = (uint16_t)(lo | ((uint16_t)cold_pull8(m, &b) << 8));
+        if (!m->e) m->pb = cold_pull8(m, &b);
+        break;
+    }
+    case 0x42: (void)cold_fetch8(m, &b); break;
+    case 0x44: case 0x54: {
+        uint8_t dst = cold_fetch8(m, &b), src = cold_fetch8(m, &b);
+        m->db = dst;
+        int dir = (op == 0x54) ? 1 : -1;
+        for (;;) {
+            uint8_t v = cold_rd8(m, &b, ((uint32_t)src << 16) | m->x);
+            cold_wr8(m, &b, ((uint32_t)dst << 16) | m->y, v);
+            b -= 2 * m->io_cost;
+            if (m->p & PF_X) {
+                m->x = (uint16_t)((m->x + dir) & 0xFF);
+                m->y = (uint16_t)((m->y + dir) & 0xFF);
+            } else {
+                m->x = (uint16_t)(m->x + dir);
+                m->y = (uint16_t)(m->y + dir);
+            }
+            m->a--;
+            if (m->a == 0xFFFF) break;
+            if (b <= 0 || m->nmi_pending || (m->irq_line && !(m->p & PF_I))) {
+                m->pc = (uint16_t)(m->pc - 3);
+                break;
+            }
+            b -= 3 * (m->rcost[(((uint32_t)m->pb << 16 | m->pc) >> 12) & (CPU_PAGES - 1)] & ~CPU_SHARED);
+        }
+        break;
+    }
+    case 0x62: {
+        uint16_t r = cold_fetch16(m, &b);
+        b -= m->io_cost;
+        cold_push16n(m, &b, (uint16_t)(m->pc + r));
+        break;
+    }
+    case 0x6C: {
+        uint16_t p = cold_fetch16(m, &b);
+        m->pc = cold_rd16(m, &b, p, 1);
+        break;
+    }
+    case 0x82: {
+        uint16_t r = cold_fetch16(m, &b);
+        b -= m->io_cost;
+        m->pc = (uint16_t)(m->pc + r);
+        break;
+    }
+    case 0xCB: b -= 3 * m->io_cost; m->waiting = 1; break;
+    case 0xD4: {
+        uint8_t o = cold_fetch8(m, &b);
+        if (m->d & 0xFF) b -= m->io_cost;
+        uint16_t v = cold_rd16(m, &b, (uint16_t)(m->d + o), 1);
+        cold_push16n(m, &b, v);
+        break;
+    }
+    case 0xDB: b -= 3 * m->io_cost; m->stopped = 1; break;
+    case 0xDC: {
+        uint16_t p = cold_fetch16(m, &b);
+        uint16_t lo = cold_rd16(m, &b, p, 1);
+        uint8_t bk = cold_rd8(m, &b, (uint16_t)(p + 2));
+        m->pc = lo;
+        m->pb = bk;
+        break;
+    }
+    case 0xF4: {
+        uint16_t v = cold_fetch16(m, &b);
+        cold_push16n(m, &b, v);
+        break;
+    }
+    case 0xFB: {
+        b -= m->io_cost;
+        uint8_t oc = m->p & PF_C;
+        m->p = (uint8_t)((m->p & ~PF_C) | (m->e ? PF_C : 0));
+        m->e = oc ? 1 : 0;
+        if (m->e) {
+            m->p |= PF_M | PF_X;
+            m->s = (uint16_t)(0x0100 | (m->s & 0xFF));
+        }
+        cold_p_changed(m);
+        break;
+    }
+    case 0xFC: {
+        uint16_t p = cold_fetch16(m, &b);
+        uint16_t ret = (uint16_t)(m->pc - 1);
+        uint16_t s = (uint16_t)(m->s - 1);
+        m->s = (uint16_t)(m->s - 2);
+        b = cpu_wr16_rmw_slow(m, b, s, (uint32_t)ret | (1u << 16));
+        b -= m->io_cost;
+        m->pc = cold_rd16(m, &b, ((uint32_t)m->pb << 16) | (uint16_t)(p + m->x), 1);
+        if (m->e) m->s = (uint16_t)(0x0100 | (m->s & 0xFF));
+        break;
+    }
+    default: break;
+    }
+    m->clock = until - b;
+}
+
+COLD_SIZE int cpu_handle_attn(cpu65816_t *m, int64_t until, int32_t *poll_io, int32_t wake_poll) {
+    int32_t budget = (int32_t)(until - m->clock);
+    if (m->wake_watch && budget <= *poll_io) {
+        if (!cpu_sleeping(m->wake_watch)) { m->woke = 1; return 1; }
+        *poll_io = budget - wake_poll;
+    }
+    if (m->stopped) { m->clock = until; return 1; }
+    if (m->nmi_pending) {
+        m->nmi_pending = 0;
+        m->waiting = 0;
+        budget -= 2 * m->io_cost;
+        m->clock = until;
+        cold_interrupt(m, &budget, 0xFFEA, 0xFFFA, 0);
+        m->clock = until - budget;
+        return 2;
+    }
+    if (m->irq_line) {
+        if (!(m->p & PF_I)) {
+            m->waiting = 0;
+            budget -= 2 * m->io_cost;
+            m->clock = until;
+            cold_interrupt(m, &budget, 0xFFEE, 0xFFFE, 0);
+            m->clock = until - budget;
+            return 2;
+        }
+        m->waiting = 0;   /* WAI resumes even with I set */
+    }
+    if (m->waiting == 3 && cpu_watch_fired(m)) m->waiting = 0;
+    if (m->waiting) { m->clock = until; m->idle_hit = 1; return 1; }
+    return 0;
+}
+
+COLD_SIZE int cpu_branch_idle(cpu65816_t *m, int32_t budget, uint16_t npc, uint16_t bpc) {
+    int64_t now = m->clock - budget;
+    int k = cpu_idle_loop(m, m->pb, m->d, m->db, m->p, npc, bpc);
+    if (k == 4 && m->idle_exitbr && m->is_scpu)
+        k = cpu_spin_check(m, now, ((uint32_t)m->pb << 16) | bpc);
+    if (!k) return 0;
+    m->idle_skips++;
+    m->idle_hit = 1;
+    if (k >= 2) m->waiting = (uint8_t)(k - 1);
+    return 1;
+}
+
+COLD_SIZE int cpu_idle_loop(cpu65816_t *m, uint8_t pb, uint16_t d, uint8_t db, uint8_t p, uint16_t target, uint16_t branch_pc) {
     uint16_t pc = target;
     int reads = 0, shared = 0, timed = 0;
     m->watch_n = 0;
@@ -172,6 +554,9 @@ int cpu_idle_loop(cpu65816_t *m, uint8_t pb, uint16_t d, uint8_t db, uint8_t p, 
 
 /* --------------------------------------------------------------- run -- */
 
+#if defined(__arm__) && defined(__GNUC__) && !defined(__clang__)
+__attribute__((optimize("Os")))
+#endif
 static void run_core(cpu65816_t *m, int64_t until) {
     core_t C, *c = &C;
     int32_t poll_at;
@@ -188,30 +573,14 @@ static void run_core(cpu65816_t *m, int64_t until) {
     m->idle_hit = 0;
     while (c->budget > 0) {
         /* Common case: no interrupt, not asleep, nobody to watch. */
-        if (__builtin_expect(m->attn != 0 || m->wake_watch != NULL, 0)) {
-            if (m->wake_watch && c->budget <= poll_at) {
-                if (!cpu_sleeping(m->wake_watch)) { m->woke = 1; goto out; }
-                poll_at = c->budget - wake_poll;
-            }
-            if (m->stopped) { c->budget = 0; goto out; }
-            if (m->nmi_pending) {
-                m->nmi_pending = 0;
-                m->waiting = 0;
-                IO(); IO();
-                interrupt(c, 0xFFEA, 0xFFFA, 0);
-                continue;
-            }
-            if (m->irq_line) {
-                if (!(c->p & PF_I)) {
-                    m->waiting = 0;
-                    IO(); IO();
-                    interrupt(c, 0xFFEE, 0xFFFE, 0);
-                    continue;
-                }
-                m->waiting = 0;   /* WAI resumes even with I set */
-            }
-            if (m->waiting == 3 && cpu_watch_fired(m)) m->waiting = 0;
-            if (m->waiting) { c->budget = 0; m->idle_hit = 1; goto out; }
+        const uint32_t irq_mask = (uint32_t)0xFFu << (8 * (offsetof(cpu65816_t, irq_line) - offsetof(cpu65816_t, attn)));
+        if (__builtin_expect((m->attn & ((c->p & PF_I) ? ~irq_mask : ~0u)) != 0 ||
+                             (c->budget <= poll_at && m->wake_watch != NULL), 0)) {
+            core_store(c, m);
+            int rc = cpu_handle_attn(m, until, &poll_at, wake_poll);
+            core_load(c, m, until);
+            if (rc == 1) goto out;
+            if (rc == 2) continue;
         }
 
 #ifdef SMRPG_NATIVE
@@ -237,7 +606,7 @@ static void run_core(cpu65816_t *m, int64_t until) {
 #ifdef SMRPG_DEBUG_HOOKS
         if (m->exec_hook) { core_store(c, m); m->exec_hook(m); }
 #endif
-        uint8_t op = fetch8(c);
+        uint8_t op = fetch8_op(c);
         if (cpu_exec_op(c, op)) goto out;
     }
 out:
