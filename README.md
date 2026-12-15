@@ -18,9 +18,13 @@ GitHub are welcome too.
 
 ## Install
 
-1. Download `StarRoad.cia` or `StarRoad.3dsx` from [Releases](../../releases/latest).
-   On a 3DS with custom firmware, install `StarRoad.cia` with **FBI**, or put
-   `StarRoad.3dsx` in `/3ds/` and start it from the Homebrew Launcher.
+<img src="docs/qr.png" align="right" width="180" alt="QR code for the latest StarRoad.cia">
+
+1. On a 3DS with custom firmware, open **FBI → Remote Install →
+   Scan QR Code** and scan the code on the right. It always installs the newest release.
+   You can also download `StarRoad.cia` or `StarRoad.3dsx` from
+   [Releases](../../releases/latest) (install `.cia` with **FBI**, or put `.3dsx` in
+   `/3ds/` for the Homebrew Launcher).
 2. Copy your ROM into `/3ds/StarRoad/` on the SD card. Any file name works, `.sfc` or
    `.smc`, with or without a copier header.
 3. Start Star Road from the HOME menu.
