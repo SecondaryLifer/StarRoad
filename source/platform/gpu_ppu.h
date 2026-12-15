@@ -30,20 +30,25 @@ void gpu_ppu_note_dirty(uint64_t vram_dirty_blocks, uint16_t cgram_dirty_pals);
  * accurately on PICA200. Safe to call before C3D_FrameBegin(). */
 bool gpu_ppu_can_render(const snes_t *s, const snes_gpu_frame_t *gf);
 
-/* Queue GX clear of the offscreen 512x256 RGBA8 + depth/stencil target.
+/* True if both left and right offscreen VRAM targets are available for 3D. */
+bool gpu_ppu_stereo_ready(void);
+
+/* Queue GX clear of the offscreen 512x256 RGBA8 + depth/stencil target(s).
  * Call right after C3D_FrameBegin() before any P3D draw commands so citro3d
  * does not split an active P3D command list mid-frame. */
-void gpu_ppu_clear_target(void);
+void gpu_ppu_clear_targets(bool stereo);
 
 /* Updates dirty tiles in the Morton atlas and renders `gf` into the
- * offscreen 512x256 VRAM target. Must be called between C3D_FrameBegin()
- * (after gpu_ppu_clear_target()) and video_draw(). Restores citro2d GPU
- * state on exit. Returns the drawn picture width in *out_width (256, or
- * 256 + 2*ws_pad in widescreen) and visible height in *out_lines. */
+ * offscreen 512x256 VRAM target (plus right-eye target with per-layer
+ * stereoscopic parallax when `slider_3d > 0.01f`). Must be called between
+ * C3D_FrameBegin() (after gpu_ppu_clear_targets()) and video_draw().
+ * Restores citro2d GPU state on exit. */
 bool gpu_ppu_render(const snes_t *s, const snes_gpu_frame_t *gf,
-                    int *out_width, int *out_lines);
+                    float slider_3d, int *out_width, int *out_lines);
 
-/* Offscreen 512x256 RGBA8 VRAM texture holding the last gpu_ppu_render(). */
+/* Offscreen 512x256 RGBA8 VRAM texture holding the last gpu_ppu_render()
+ * for eye 0 (left) or eye 1 (right). */
 C3D_Tex *gpu_ppu_tex(void);
+C3D_Tex *gpu_ppu_tex_eye(int eye);
 
 #endif

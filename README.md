@@ -43,6 +43,9 @@ Full instructions: [the player readme](docs/TESTING.md).
 - Hardware 3DS GPU drawing: 60 fps on the New 3DS family, and up to 60 fps in normal
   play on the original 3DS and 2DS (Mode 7 scenes like the title screen and world map
   draw on the CPU at about 30 fps)
+- Stereoscopic 3D slider support: parallax backgrounds, isometric rooms, characters,
+  floating menus/dialogue boxes and Mode 7 world-map views separate smoothly with the
+  3DS 3D slider (at zero extra cost when turned off)
 - Widescreen for walking around (experimental): more of the room on the wide top
   screen, while battles and menus stay 4:3
 - 4:3, Stretch or 1:1 picture, and an FPS counter if you want one
@@ -67,15 +70,17 @@ Full instructions: [the player readme](docs/TESTING.md).
 | ZR | fast-forward (New 3DS) |
 | ZL | next bottom-screen tab (New 3DS) |
 | C-Stick | ← → tabs, ↑ picture mode, ↓ widescreen (New 3DS) |
+| 3D Slider | stereoscopic 3D depth |
 | Start + Select | quit |
 
 ## Status
 
-Star Road plays from the intro through the field, menus and battles. Release 0.2.2
-fixes a New 3DS startup crash from 0.2.1 and keeps the 0.2.1 real-hardware Old 3DS
-GPU fixes, translated SA-1 code in the ROM-free download, and CPU/audio interpreters
-sized for the original 3DS's small cache. Real-console testing is still young, so bug
-reports (especially from Old 3DS and 2DS) remain very welcome.
+Star Road plays from the intro through the field, menus and battles. Release 0.2.3
+fixes the Level-Up Bonus screen softlock and mid-dialogue softlocks (such as Toad's
+scenes in Mario's Pad and Mushroom Way) and adds stereoscopic 3D slider support,
+building on 0.2.1–0.2.2's real-hardware Old & New 3DS fixes and translated SA-1 code.
+Real-console testing is still young, so bug reports (especially from Old 3DS and 2DS)
+remain very welcome.
 
 ## Layout
 

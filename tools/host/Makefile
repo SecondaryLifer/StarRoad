@@ -15,13 +15,14 @@ ifneq ($(wildcard $(ROOT)/source/game/generated/*.c),)
   CFLAGS += -DSMRPG_NATIVE
 endif
 
-CORE_SRC := $(CORE)/snes.c $(CORE)/sa1.c $(CORE)/cpu65816.c $(CORE)/ppu.c \
-            $(CORE)/apu.c $(CORE)/spc700.c $(CORE)/dsp.c $(CORE)/state.c $(CORE)/ws.c \
-            $(CORE)/native.c $(wildcard $(ROOT)/source/game/generated/*.c)
+CORE_BASE := $(CORE)/snes.c $(CORE)/sa1.c $(CORE)/cpu65816.c $(CORE)/ppu.c \
+             $(CORE)/apu.c $(CORE)/spc700.c $(CORE)/dsp.c $(CORE)/state.c $(CORE)/ws.c \
+             $(CORE)/native.c
+CORE_SRC := $(CORE_BASE) $(wildcard $(ROOT)/source/game/generated/*.c)
 CORE_HDR := $(wildcard $(CORE)/*.h)
 
 .PHONY: all test clean
-all: $(OUT)/smrpg_host $(OUT)/test_cpu $(OUT)/test_ppu $(OUT)/test_apu $(OUT)/oracle
+all: $(OUT)/smrpg_host $(OUT)/test_cpu $(OUT)/test_ppu $(OUT)/test_apu $(OUT)/test_sa1 $(OUT)/oracle
 
 $(OUT)/smrpg_host: smrpg_host.c $(CORE_SRC) $(CORE_HDR)
 	@mkdir -p $(OUT)
@@ -39,15 +40,20 @@ $(OUT)/test_apu: test_apu.c $(CORE)/apu.c $(CORE)/spc700.c $(CORE)/dsp.c $(CORE_
 	@mkdir -p $(OUT)
 	$(CC) $(CFLAGS) -o $@ test_apu.c $(CORE)/apu.c $(CORE)/spc700.c $(CORE)/dsp.c
 
+$(OUT)/test_sa1: test_sa1.c $(CORE_BASE) $(CORE_HDR)
+	@mkdir -p $(OUT)
+	$(CC) $(CFLAGS) -UNATIVE -USMRPG_NATIVE -o $@ test_sa1.c $(CORE_BASE)
+
 $(OUT)/oracle: $(ROOT)/tools/oracle/oracle.c
 	@mkdir -p $(OUT)
 	$(CC) -O2 -Wall -o $@ $< -ldl
 
-test: $(OUT)/test_cpu $(OUT)/test_ppu $(OUT)/test_apu
+test: $(OUT)/test_cpu $(OUT)/test_ppu $(OUT)/test_apu $(OUT)/test_sa1
 	@test -d $(OUT)/sst || python3 fetch_sst.py $(OUT)/sst
 	$(OUT)/test_cpu $(OUT)/sst
 	$(OUT)/test_ppu
 	$(OUT)/test_apu
+	$(OUT)/test_sa1
 
 clean:
-	rm -f $(OUT)/smrpg_host $(OUT)/test_cpu $(OUT)/test_ppu $(OUT)/test_apu $(OUT)/oracle
+	rm -f $(OUT)/smrpg_host $(OUT)/test_cpu $(OUT)/test_ppu $(OUT)/test_apu $(OUT)/test_sa1 $(OUT)/oracle

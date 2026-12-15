@@ -28,8 +28,9 @@
 #define HT_SIZE 8192u
 #define HT_MASK (HT_SIZE - 1u)
 
-/* VBO capacity: 12,288 quads = 49,152 vertices (fits in uint16_t indices). */
-#define MAX_QUADS 12288
+/* VBO capacity: 16,000 quads = 64,000 vertices (fits in uint16_t indices,
+ * holds both left-eye and right-eye geometry in stereoscopic 3D mode). */
+#define MAX_QUADS 16000
 #define MAX_VERTS (MAX_QUADS * 4)
 
 typedef struct {
@@ -99,9 +100,9 @@ static uint8_t  s_ztab[3][5][5];
 static uint32_t s_p2_nibble[256]; /* bit 7..0 -> nibble 0..7 for planar->chunky */
 
 static bool              s_ready;
-static C3D_Tex           s_fb_tex;
-static bool              s_fb_tex_ok;
-static C3D_RenderTarget *s_fb_target;
+static C3D_Tex           s_fb_tex[2];
+static bool              s_fb_tex_ok[2];
+static C3D_RenderTarget *s_fb_target[2];
 static C3D_Tex           s_atlas;
 static bool              s_atlas_ok;
 
@@ -687,20 +688,33 @@ bool gpu_ppu_init(void) {
 
     /* 32-bit GPU_RGBA8 pairs natively with 32-bit GPU_RB_DEPTH24_STENCIL8 on
      * real PICA200 hardware (matching C2D_CreateScreenTarget) and avoids
-     * 16-bit GX_MemoryFill clear-color truncation on forced-blank frames. */
-    s_fb_tex_ok = C3D_TexInitVRAM(&s_fb_tex, FB_W, FB_H, GPU_RGBA8);
-    if (!s_fb_tex_ok) {
-        dbg_log("[gpu_ppu] VRAM target tex alloc failed");
-        return false;
-    }
-    C3D_TexSetFilter(&s_fb_tex, GPU_NEAREST, GPU_NEAREST);
-    C3D_TexSetWrap(&s_fb_tex, GPU_CLAMP_TO_EDGE, GPU_CLAMP_TO_EDGE);
-    s_fb_target = C3D_RenderTargetCreateFromTex(&s_fb_tex, GPU_TEXFACE_2D, 0,
-                                                GPU_RB_DEPTH24_STENCIL8);
-    if (!s_fb_target) {
-        dbg_log("[gpu_ppu] render target create failed");
-        gpu_ppu_fini();
-        return false;
+     * 16-bit GX_MemoryFill clear-color truncation on forced-blank frames.
+     * Target 0 is left/2D; target 1 is right-eye for stereoscopic 3D. */
+    for (int e = 0; e < 2; e++) {
+        s_fb_tex_ok[e] = C3D_TexInitVRAM(&s_fb_tex[e], FB_W, FB_H, GPU_RGBA8);
+        if (!s_fb_tex_ok[e]) {
+            if (e == 0) {
+                dbg_log("[gpu_ppu] VRAM target tex alloc failed");
+                return false;
+            }
+            dbg_log("[gpu_ppu] right-eye VRAM tex unavailable; GPU 3D disabled");
+            break;
+        }
+        C3D_TexSetFilter(&s_fb_tex[e], GPU_NEAREST, GPU_NEAREST);
+        C3D_TexSetWrap(&s_fb_tex[e], GPU_CLAMP_TO_EDGE, GPU_CLAMP_TO_EDGE);
+        s_fb_target[e] = C3D_RenderTargetCreateFromTex(&s_fb_tex[e], GPU_TEXFACE_2D, 0,
+                                                       GPU_RB_DEPTH24_STENCIL8);
+        if (!s_fb_target[e]) {
+            if (e == 0) {
+                dbg_log("[gpu_ppu] render target create failed");
+                gpu_ppu_fini();
+                return false;
+            }
+            C3D_TexDelete(&s_fb_tex[e]);
+            s_fb_tex_ok[e] = false;
+            dbg_log("[gpu_ppu] right-eye target unavailable; GPU 3D disabled");
+            break;
+        }
     }
 
     s_atlas_ok = C3D_TexInit(&s_atlas, ATLAS_W, ATLAS_H, GPU_RGBA5551);
@@ -772,12 +786,24 @@ void gpu_ppu_fini(void) {
         if (s_vbo[i]) { linearFree(s_vbo[i]); s_vbo[i] = NULL; }
     }
     if (s_atlas_ok) { C3D_TexDelete(&s_atlas); s_atlas_ok = false; }
-    if (s_fb_target) { C3D_RenderTargetDelete(s_fb_target); s_fb_target = NULL; }
-    if (s_fb_tex_ok) { C3D_TexDelete(&s_fb_tex); s_fb_tex_ok = false; }
+    for (int e = 0; e < 2; e++) {
+        if (s_fb_target[e]) { C3D_RenderTargetDelete(s_fb_target[e]); s_fb_target[e] = NULL; }
+        if (s_fb_tex_ok[e]) { C3D_TexDelete(&s_fb_tex[e]); s_fb_tex_ok[e] = false; }
+    }
+}
+
+bool gpu_ppu_stereo_ready(void) {
+    return s_ready && s_fb_target[1] != NULL;
+}
+
+C3D_Tex *gpu_ppu_tex_eye(int eye) {
+    if (!s_ready) return NULL;
+    if (eye == 1 && s_fb_target[1]) return &s_fb_tex[1];
+    return &s_fb_tex[0];
 }
 
 C3D_Tex *gpu_ppu_tex(void) {
-    return s_ready ? &s_fb_tex : NULL;
+    return gpu_ppu_tex_eye(0);
 }
 
 /* ------------------------------------------------------------------ */
@@ -860,7 +886,8 @@ static void draw_backdrop_strips(const uint16_t *backdrops, int r0, int r1, int 
 
 static void draw_bg_layer(const snes_t *s, const snes_gpu_band_t *b, int bg, int bpp,
                           int cfg, int r0, int r1, int pad, const hspan_list_t *spans,
-                          tev_mode_t tev, blend_mode_t blend, uint32_t tint_rgba) {
+                          tev_mode_t tev, blend_mode_t blend, uint32_t tint_rgba,
+                          int dx_prio1, int dx_prio2) {
     if (spans->n == 0) return;
 
     const uint16_t *vram16 = (const uint16_t *)snes_vram(s);
@@ -878,6 +905,9 @@ static void draw_bg_layer(const snes_t *s, const snes_gpu_band_t *b, int bg, int
     const unsigned hs      = b->hofs[bg];
     const unsigned vs      = b->vofs[bg];
     const uint8_t *zt      = s_ztab[cfg][bg];
+    const int dx_min       = dx_prio1 < dx_prio2 ? dx_prio1 : dx_prio2;
+    const int dx_max       = dx_prio1 > dx_prio2 ? dx_prio1 : dx_prio2;
+    const int full_w       = 256 + 2 * pad;
 
     int16_t ws_tc0 = 0;
     uint64_t ws_have = 0;
@@ -891,9 +921,12 @@ static void draw_bg_layer(const snes_t *s, const snes_gpu_band_t *b, int bg, int
     set_blend_mode(blend);
 
     /* Visible SNES x range for this BG layer: non-extended layers (e.g. HUD
-     * or dialog BG3 during widescreen field scenes) stay within [0, 256). */
-    int layer_x0_fb = (pad > 0 && ws_mode == 0) ? pad : 0;
-    int layer_x1_fb = (pad > 0 && ws_mode == 0) ? (pad + 256) : (256 + 2 * pad);
+     * or dialog BG3 during widescreen field scenes) stay within [0, 256),
+     * shifted cleanly by stereo offset when 3D is active. */
+    int layer_x0_fb = (pad > 0 && ws_mode == 0) ? (pad + dx_min) : 0;
+    int layer_x1_fb = (pad > 0 && ws_mode == 0) ? (pad + 256 + dx_max) : full_w;
+    if (layer_x0_fb < 0) layer_x0_fb = 0;
+    if (layer_x1_fb > full_w) layer_x1_fb = full_w;
 
     for (int sp = 0; sp < spans->n; sp++) {
         int sx0_fb = spans->x0[sp] > layer_x0_fb ? spans->x0[sp] : layer_x0_fb;
@@ -902,8 +935,8 @@ static void draw_bg_layer(const snes_t *s, const snes_gpu_band_t *b, int bg, int
 
         if (!set_band_scissor(sx0_fb, sx1_fb, r0, r1)) continue;
 
-        int x_snes_lo = sx0_fb - pad;
-        int x_snes_hi = sx1_fb - pad;
+        int x_snes_lo = sx0_fb - pad - dx_max;
+        int x_snes_hi = sx1_fb - pad - dx_min;
 
         /* Framebuffer row r corresponds to SNES visible line y = r + 1,
          * which samples BG vertical coordinate sy = (r + 1) + vs. */
@@ -920,6 +953,8 @@ static void draw_bg_layer(const snes_t *s, const snes_gpu_band_t *b, int bg, int
                                     (((ty & 32u) && (sc & 2u)) ? ((sc & 1u) ? 0x800u : 0x400u) : 0u);
 
             for (int x_snes = x_snes_first; x_snes < x_snes_hi; x_snes += tsz) {
+                if (pad > 0 && ws_mode == 0 && (x_snes + tsz <= 0 || x_snes >= 256))
+                    continue;
                 uint16_t e;
                 if (pad > 0 && !tile16 && ws_mode == 1 && (x_snes < 8 || x_snes >= 248)) {
                     int tcol = (x_snes + (int)(hs & 0x3FFu)) >> 3;
@@ -945,8 +980,9 @@ static void draw_bg_layer(const snes_t *s, const snes_gpu_band_t *b, int bg, int
                 int      hflip = (e >> 14) & 1;
                 int      vflip = (e >> 15) & 1;
                 int      z     = (int)zt[prv];
+                int      dx    = (prv == 2u) ? dx_prio2 : dx_prio1;
                 unsigned pal_base = (bpp == 2) ? (pal_mode_base + ppp * 4u) : (ppp * 16u);
-                int      xfb   = x_snes + pad;
+                int      xfb   = x_snes + pad + dx;
 
                 if (!tile16) {
                     unsigned addr = (chr_base + ch * wpc) & 0x7FFFu;
@@ -1024,7 +1060,8 @@ static void emit_sprite_instance(const uint16_t *vram16, const uint16_t *cgram,
 
 static void draw_obj_layer(const snes_t *s, const snes_gpu_band_t *b, int cfg,
                            int r0, int r1, int pad, const hspan_list_t *spans,
-                           tev_mode_t math_tev, blend_mode_t math_blend, uint32_t math_rgba) {
+                           tev_mode_t math_tev, blend_mode_t math_blend, uint32_t math_rgba,
+                           const int obj_dx[5]) {
     if (spans->n == 0) return;
 
     const uint16_t *vram16 = (const uint16_t *)snes_vram(s);
@@ -1034,7 +1071,7 @@ static void draw_obj_layer(const snes_t *s, const snes_gpu_band_t *b, int cfg,
     const unsigned name_base = ((unsigned)b->obsel & 7u) << 13;
     const unsigned ns_off    = ((((unsigned)b->obsel >> 3) & 3u) + 1u) << 12;
     const uint8_t *zt        = s_ztab[cfg][4];
-    const int xmin = -pad, xmax = 256 + pad;
+    const int xmin = -pad - 4, xmax = 256 + pad + 4;
 
     for (int sp = 0; sp < spans->n; sp++) {
         int sx0_fb = spans->x0[sp];
@@ -1058,11 +1095,11 @@ static void draw_obj_layer(const snes_t *s, const snes_gpu_band_t *b, int cfg,
 
             int x_snes = (raw_x < (unsigned)xmax) ? (int)raw_x : (int)raw_x - 512;
             if (x_snes + (int)w <= xmin || x_snes >= xmax) continue;
-            int x_fb = x_snes + pad;
-            if (x_fb + (int)w <= sx0_fb || x_fb >= sx1_fb) continue;
-
             unsigned attr = e[3];
             unsigned pri  = ((attr >> 4) & 3u) + 1u;
+            int x_fb = x_snes + pad + obj_dx[pri];
+            if (x_fb + (int)w <= sx0_fb || x_fb >= sx1_fb) continue;
+
             int      z    = (int)zt[pri];
             bool     can_math = ((attr >> 1) & 7u) >= 4u;
             tev_mode_t   tev   = can_math ? math_tev   : TEV_TEX_PLAIN;
@@ -1106,35 +1143,27 @@ static void restore_c2d_state(void) {
     C2D_Prepare();
 }
 
-void gpu_ppu_clear_target(void) {
-    if (!s_ready || !s_fb_target) return;
-    /* RGBA8 opaque black (0x000000FF) + depth 0 + stencil 0, queued at the
-     * head of the GX queue before any P3D commands are emitted. */
-    C3D_RenderTargetClear(s_fb_target, C3D_CLEAR_ALL, 0x000000FFu, 0);
+static inline int round_stereo_px(float v) {
+    return (int)(v >= 0.0f ? (v + 0.5f) : (v - 0.5f));
 }
 
-bool gpu_ppu_render(const snes_t *s, const snes_gpu_frame_t *gf,
-                    int *out_width, int *out_lines) {
-    if (!gpu_ppu_can_render(s, gf)) return false;
+void gpu_ppu_clear_targets(bool stereo) {
+    if (!s_ready || !s_fb_target[0]) return;
+    /* RGBA8 opaque black (0x000000FF) + depth 0 + stencil 0, queued at the
+     * head of the GX queue before any P3D commands are emitted. */
+    C3D_RenderTargetClear(s_fb_target[0], C3D_CLEAR_ALL, 0x000000FFu, 0);
+    if (stereo && s_fb_target[1])
+        C3D_RenderTargetClear(s_fb_target[1], C3D_CLEAR_ALL, 0x000000FFu, 0);
+}
 
-    bump_dirty_gens(s_pend_vram_dirty | gf->vram_dirty_blocks,
-                    (uint16_t)(s_pend_cgram_dirty | gf->cgram_dirty_pals));
-    s_pend_vram_dirty = 0;
-    s_pend_cgram_dirty = 0;
-    if (++s_frame_id == 0) {
-        s_frame_id = 1;
-        memset(s_slot_frame, 0, sizeof s_slot_frame);
-    }
-
+static void render_eye_pass(const snes_t *s, const snes_gpu_frame_t *gf,
+                            C3D_RenderTarget *target, float eye_scale) {
     const int pad   = gf->ws_pad > 0 ? gf->ws_pad : 0;
     const int width = 256 + 2 * pad;
     const int lines = gf->vis_lines;
     const uint16_t *backdrops = snes_gpu_backdrops(s);
 
-    C2D_Flush();
-    s_vbo_cur ^= 1u;
-    C3D_FrameDrawOn(s_fb_target);
-
+    C3D_FrameDrawOn(target);
     C3D_BindProgram(&s_prog);
     C3D_SetAttrInfo(&s_attr);
     C3D_SetBufInfo(&s_buf[s_vbo_cur]);
@@ -1154,10 +1183,25 @@ bool gpu_ppu_render(const snes_t *s, const snes_gpu_frame_t *gf,
         C3D_TexEnvInit(e);
     }
 
-    s_quad_pos  = 0;
-    s_batch_q0  = 0;
+    s_batch_q0  = s_quad_pos;
     s_cur_tev   = TEV_NONE;
     s_cur_blend = BLEND_NONE;
+
+    /* Stereoscopic depth offsets (in SNES pixels; >0 recedes into screen,
+     * <0 pops forward toward viewer; eye_scale = -slider left, +slider right):
+     *   - BG1 stage (and co-planar BG2 sharing scroll): 0 (anchored at diorama plane)
+     *   - Independent parallax BG2 / far BG3/BG4: +2 (recessed backdrop)
+     *   - Sprites (OBJ prio 1..4): 0, -1, -1, -2 (characters stand out from floor)
+     *   - High-priority Mode 1 BG3 HUD / dialogue boxes: -2 (crisp floating UI) */
+    const int dx_far  = round_stereo_px(eye_scale *  2.0f);
+    const int dx_ui   = round_stereo_px(eye_scale * -2.0f);
+    const int obj_dx[5] = {
+        0,
+        0,
+        round_stereo_px(eye_scale * -1.0f),
+        round_stereo_px(eye_scale * -1.4f),
+        dx_ui,
+    };
 
     for (int bi = 0; bi < gf->nbands; bi++) {
         const snes_gpu_band_t *b = &gf->bands[bi];
@@ -1169,7 +1213,6 @@ bool gpu_ppu_render(const snes_t *s, const snes_gpu_frame_t *gf,
 
         unsigned bright = b->inidisp & 0x0Fu;
         if ((b->inidisp & 0x80u) || bright == 0u) {
-            /* Target was already cleared to black (0, 0, 0). */
             continue;
         }
 
@@ -1190,9 +1233,8 @@ bool gpu_ppu_render(const snes_t *s, const snes_gpu_frame_t *gf,
         int      sub_mode = (b->cgadsub >> 7) & 1;
         int      half_reg = (b->cgadsub >> 6) & 1;
 
-        if (clip_sel == 3u) continue; /* main screen clipped to black everywhere */
+        if (clip_sel == 3u) continue;
 
-        /* Color math setup (fixed-color TEV vs sub-screen framebuffer blend). */
         bool fixed_math = do_math && (!use_sub || ts == 0u);
         int  fixed_half = (use_sub && ts == 0u) ? 0 : half_reg;
         tev_mode_t fixed_tev = TEV_TEX_PLAIN;
@@ -1209,7 +1251,7 @@ bool gpu_ppu_render(const snes_t *s, const snes_gpu_frame_t *gf,
         bool sub_layer_math = do_math && use_sub && ts != 0u;
         blend_mode_t sub_blend = sub_mode ? BLEND_SUB_DST : BLEND_ADD_DST;
 
-        /* 1. Backdrop strips (depth test OFF, writes color at cleared z = 0). */
+        /* 1. Backdrop strips. */
         flush_batch();
         C3D_DepthTest(false, GPU_ALWAYS, GPU_WRITE_COLOR);
         C3D_StencilTest(false, GPU_ALWAYS, 0, 0xFF, 0);
@@ -1218,10 +1260,10 @@ bool gpu_ppu_render(const snes_t *s, const snes_gpu_frame_t *gf,
                              fixed_math && ((math_layers & 0x20u) != 0u),
                              b->fixed_color, sub_mode, fixed_half);
 
-        /* 2. Enabled BG layers (drawn back-to-front bg = 3..0 so sub-screen BG3
-         *    is already in the framebuffer when BG2 blends on File Select). */
+        /* 2. Enabled BG layers. */
         flush_batch();
         C3D_DepthTest(true, GPU_GREATER, GPU_WRITE_ALL);
+        bool bg2_parallax = (b->hofs[1] != b->hofs[0]) || (b->vofs[1] != b->vofs[0]);
         for (int bg = 3; bg >= 0; bg--) {
             if (!((tm >> bg) & 1u)) continue;
             int bpp = k_mode_bpp[mode][bg];
@@ -1236,11 +1278,20 @@ bool gpu_ppu_render(const snes_t *s, const snes_gpu_frame_t *gf,
             uint32_t     lrgba  = (fixed_math && layer_has_math) ? fixed_rgba : 0xFFFFFFFFu;
             blend_mode_t lblend = (sub_layer_math && layer_has_math) ? sub_blend : BLEND_OPAQUE;
 
-            draw_bg_layer(s, b, bg, bpp, cfg, r0, r1, pad, &spans, ltev, lblend, lrgba);
+            int dx1 = 0, dx2 = 0;
+            if (bg == 1) {
+                dx1 = dx2 = bg2_parallax ? dx_far : 0;
+            } else if (bg == 2) {
+                dx1 = dx_far;
+                dx2 = (cfg == 2) ? dx_ui : dx_far;
+            } else if (bg == 3) {
+                dx1 = dx2 = dx_far;
+            }
+
+            draw_bg_layer(s, b, bg, bpp, cfg, r0, r1, pad, &spans, ltev, lblend, lrgba, dx1, dx2);
         }
 
-        /* 3. Enabled OAM sprites (front-to-back OAM order with hardware stencil
-         *    claiming the sprite slot on both depth-pass and depth-fail). */
+        /* 3. Enabled OAM sprites. */
         if (tm & 0x10u) {
             const uint32_t *omask = (b->tmw & win_any & 0x10u) ? win_masks[4] : NULL;
             hspan_list_t spans;
@@ -1256,7 +1307,7 @@ bool gpu_ppu_render(const snes_t *s, const snes_gpu_frame_t *gf,
                 uint32_t     orgba  = (fixed_math && obj_has_math) ? fixed_rgba : 0xFFFFFFFFu;
                 blend_mode_t oblend = (sub_layer_math && obj_has_math) ? sub_blend : BLEND_OPAQUE;
 
-                draw_obj_layer(s, b, cfg, r0, r1, pad, &spans, otev, oblend, orgba);
+                draw_obj_layer(s, b, cfg, r0, r1, pad, &spans, otev, oblend, orgba, obj_dx);
 
                 flush_batch();
                 C3D_StencilTest(false, GPU_ALWAYS, 0, 0xFF, 0);
@@ -1264,11 +1315,9 @@ bool gpu_ppu_render(const snes_t *s, const snes_gpu_frame_t *gf,
             }
         }
 
-        /* 4. Color-window black clip bars (e.g. Field Rooms cgwsel=$A0). */
+        /* 4. Color-window black clip bars. */
         if (clip_sel == 1u || clip_sel == 2u) {
             const uint32_t *cmask = (win_any & 0x20u) ? win_masks[5] : NULL;
-            /* clip_sel == 1: visible inside (cw==1) -> clip where cw==0.
-             * clip_sel == 2: visible outside (cw==0) -> clip where cw==1. */
             int clip_bit = (clip_sel == 1u) ? 0 : 1;
             hspan_list_t cspans;
             if (!cmask) {
@@ -1305,6 +1354,36 @@ bool gpu_ppu_render(const snes_t *s, const snes_gpu_frame_t *gf,
     }
 
     flush_batch();
+}
+
+bool gpu_ppu_render(const snes_t *s, const snes_gpu_frame_t *gf,
+                    float slider_3d, int *out_width, int *out_lines) {
+    if (!gpu_ppu_can_render(s, gf)) return false;
+
+    bump_dirty_gens(s_pend_vram_dirty | gf->vram_dirty_blocks,
+                    (uint16_t)(s_pend_cgram_dirty | gf->cgram_dirty_pals));
+    s_pend_vram_dirty = 0;
+    s_pend_cgram_dirty = 0;
+    if (++s_frame_id == 0) {
+        s_frame_id = 1;
+        memset(s_slot_frame, 0, sizeof s_slot_frame);
+    }
+
+    const int pad   = gf->ws_pad > 0 ? gf->ws_pad : 0;
+    const int width = 256 + 2 * pad;
+    const int lines = gf->vis_lines;
+    const bool stereo = (slider_3d > 0.01f) && (s_fb_target[1] != NULL);
+
+    C2D_Flush();
+    s_vbo_cur ^= 1u;
+    s_quad_pos = 0;
+
+    render_eye_pass(s, gf, s_fb_target[0], stereo ? -slider_3d : 0.0f);
+    if (stereo) {
+        C3D_TexBind(0, NULL);
+        render_eye_pass(s, gf, s_fb_target[1], slider_3d);
+    }
+
     restore_c2d_state();
 
     if (out_width) *out_width = width;

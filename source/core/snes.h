@@ -200,6 +200,7 @@ const uint8_t  *snes_iram(const snes_t *s);  /* SA-1 I-RAM, 2 KB at $3000 */
 const uint16_t *snes_cgram(const snes_t *s); /* 256 BGR555 colours */
 const uint8_t  *snes_oam(const snes_t *s);   /* 544 bytes */
 uint8_t         snes_obsel(const snes_t *s); /* $2101 */
+uint8_t         snes_bgmode(const snes_t *s);/* $2105 */
 uint64_t       snes_frame_count(const snes_t *s);
 
 #ifdef __cplusplus

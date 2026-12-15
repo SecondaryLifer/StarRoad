@@ -429,6 +429,21 @@ void sa1_cpu_write(snes_t *s, uint32_t addr, uint8_t v) {
         r->cdma = v;
         if (v & 0x80) cc1_set_active(s, 0);
         break;
+    case 0x2232: r->dsa = (r->dsa & 0xFFFF00) | v; break;
+    case 0x2233: r->dsa = (r->dsa & 0xFF00FF) | ((uint32_t)v << 8); break;
+    case 0x2234: r->dsa = (r->dsa & 0x00FFFF) | ((uint32_t)v << 16); break;
+    case 0x2235: r->dda = (r->dda & 0xFFFF00) | v; break;
+    case 0x2236:
+        r->dda = (r->dda & 0xFF00FF) | ((uint32_t)v << 8);
+        if (r->dcnt & 0x80) {
+            if (!(r->dcnt & 0x20) && !(r->dcnt & 0x04)) dma_normal(s);
+            else if ((r->dcnt & 0x20) && (r->dcnt & 0x10)) dma_cc1_start(s);
+        }
+        break;
+    case 0x2237:
+        r->dda = (r->dda & 0x00FFFF) | ((uint32_t)v << 16);
+        if ((r->dcnt & 0x80) && !(r->dcnt & 0x20) && (r->dcnt & 0x04)) dma_normal(s);
+        break;
     default: break;
     }
 }

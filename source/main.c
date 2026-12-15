@@ -214,8 +214,9 @@ int main(int argc, char **argv) {
     C3D_Init(C3D_DEFAULT_CMDBUF_SIZE * 4);
     C2D_Init(C2D_DEFAULT_MAX_OBJECTS * 2);   /* the bottom-screen frames are many small rects */
     C2D_Prepare();
-    C3D_RenderTarget *top    = C2D_CreateScreenTarget(GFX_TOP, GFX_LEFT);
-    C3D_RenderTarget *bottom = C2D_CreateScreenTarget(GFX_BOTTOM, GFX_LEFT);
+    C3D_RenderTarget *top       = C2D_CreateScreenTarget(GFX_TOP, GFX_LEFT);
+    C3D_RenderTarget *top_right = C2D_CreateScreenTarget(GFX_TOP, GFX_RIGHT);
+    C3D_RenderTarget *bottom    = C2D_CreateScreenTarget(GFX_BOTTOM, GFX_LEFT);
 
     const char *err = NULL;
     if (!video_init()) err = "video init failed";
@@ -271,6 +272,7 @@ int main(int argc, char **argv) {
     int bottom_dirty = 2;
     u64 ui_anim_until = 0;
     bool ff_toggled = false, prev_ff = false, have_video_pic = false;
+    bool stereo_on = false;
     u64 next_due = svcGetSystemTick();
     /* The bottom screen is ~1-2 ms of CPU per redraw (many small rects);
      * without core 2 it is only redrawn when dirty, throttled to every 4th
@@ -477,6 +479,16 @@ int main(int argc, char **argv) {
         }
         bool draw_bottom = !slow_bottom || (bottom_dirty > 0 && (touch_boost || (loop & 3) == 0));
 
+        float slider_3d = osGet3DSliderState();
+        bool want_stereo = (top_right != NULL) && (slider_3d > 0.01f);
+        if (want_stereo != stereo_on) {
+            gfxSet3D(want_stereo);
+            stereo_on = want_stereo;
+        }
+        float active_3d = stereo_on ? slider_3d : 0.0f;
+        bool mode7_tilt = snes && !st.gpu_active && !use_gpu_frame &&
+                          ((snes_bgmode(snes) & 7u) == 7u);
+
         /* Pacing: wait for vsync when on time; when late, start drawing
          * right away instead of losing a whole extra LCD frame. */
         u64 now = svcGetSystemTick();
@@ -487,14 +499,18 @@ int main(int argc, char **argv) {
             /* Queue all GX_MemoryFill target clears at the head of the GX
              * queue before any P3D command is buffered, avoiding mid-frame
              * C3D_FrameSplit calls across offscreen and screen targets. */
-            if (snes && use_gpu_frame) gpu_ppu_clear_target();
-            video_clear_targets(top, have_video_pic || (snes && use_gpu_frame));
+            if (snes && use_gpu_frame) gpu_ppu_clear_targets(stereo_on);
+            video_clear_targets(top, top_right, stereo_on,
+                                have_video_pic || (snes && use_gpu_frame));
             if (draw_bottom) ui_clear_target(bottom);
 
             if (snes && use_gpu_frame) {
                 int gw = 256, gl = 224;
-                if (gpu_ppu_render(snes, &gpu_frame, &gw, &gl)) {
-                    video_use_tex(gpu_ppu_tex(), gw, gl);
+                if (gpu_ppu_render(snes, &gpu_frame, active_3d, &gw, &gl)) {
+                    if (stereo_on && gpu_ppu_stereo_ready())
+                        video_use_stereo_tex(gpu_ppu_tex_eye(0), gpu_ppu_tex_eye(1), gw, gl);
+                    else
+                        video_use_tex(gpu_ppu_tex(), gw, gl);
                     have_video_pic = true;
                     if (!st.gpu_active) {
                         st.gpu_active = true;
@@ -503,8 +519,11 @@ int main(int argc, char **argv) {
                     frames_in_sec++;
                 }
             }
-            video_draw(top, have_video_pic);
-            if (!snes) ui_draw_top_notice(top, err);
+            video_draw(top, stereo_on ? top_right : NULL, active_3d, mode7_tilt, have_video_pic);
+            if (!snes) {
+                ui_draw_top_notice(top, err);
+                if (stereo_on && top_right) ui_draw_top_notice(top_right, err);
+            }
             if (draw_bottom) {
                 ui_draw(bottom, &gs, &st);
                 if (slow_bottom) bottom_dirty--;

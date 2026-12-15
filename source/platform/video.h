@@ -29,6 +29,7 @@ void video_upload_rgb565(const uint16_t *rgb565_linear, int width, int lines);
 /* Present an already-rendered VIDEO_TEX_W x VIDEO_TEX_H VRAM texture (e.g.
  * from gpu_ppu) directly without a display-transfer upload. */
 void video_use_tex(C3D_Tex *tex, int width, int lines);
+void video_use_stereo_tex(C3D_Tex *left_tex, C3D_Tex *right_tex, int width, int lines);
 
 typedef enum {
     VIDEO_SCALE_4_3,
@@ -40,10 +41,13 @@ typedef enum {
 video_scale_t video_scale(void);
 const char *video_scale_name(video_scale_t m);
 
-/* Queue GX clears for `top` (and `s_big_target` in scaled modes) at the start
- * of a frame before any P3D commands are emitted. */
-void video_clear_targets(C3D_RenderTarget *top, bool have_frame);
+/* Queue GX clears for `top_left` (and `top_right` when `stereo` is true, plus
+ * offscreen prescale targets in scaled modes) at the start of a frame before
+ * any P3D commands are emitted. */
+void video_clear_targets(C3D_RenderTarget *top_left, C3D_RenderTarget *top_right,
+                         bool stereo, bool have_frame);
 
-void video_draw(C3D_RenderTarget *top, bool have_frame);
+void video_draw(C3D_RenderTarget *top_left, C3D_RenderTarget *top_right,
+                float slider_3d, bool mode7_tilt, bool have_frame);
 
 #endif

@@ -19,7 +19,7 @@
  * still bounds is how late the S-CPU notices things the SA-1 does on its
  * own: an IRQ it raises, or a sleeping SA-1 woken by a shared write. */
 #ifndef SYNC_SLICE
-#define SYNC_SLICE 1364
+#define SYNC_SLICE 48
 #endif
 
 /* ------------------------------------------------------------ APU sync -- */
@@ -642,7 +642,7 @@ static void bbus_write(snes_t *s, uint8_t reg, uint8_t v) {
 
 /* ------------------------------------------------------- CPU IO regs -- */
 
-static void hv_irq_schedule(snes_t *s);
+static void hv_irq_schedule(snes_t *s, int line_start);
 
 static uint8_t cpuio_read(snes_t *s, uint16_t a) {
     switch (a) {
@@ -731,7 +731,7 @@ static void cpuio_write(snes_t *s, uint16_t a, uint8_t v) {
             s->timeup_flag = 0;
             snes_update_cpu_irq(s);
         }
-        hv_irq_schedule(s);
+        hv_irq_schedule(s, 0);
         return;
     }
     case 0x4201:
@@ -756,10 +756,10 @@ static void cpuio_write(snes_t *s, uint16_t a, uint8_t v) {
             s->rdmpy = (uint16_t)(s->wrdiv % v);
         }
         return;
-    case 0x4207: s->htime = (uint16_t)((s->htime & 0x100) | v); hv_irq_schedule(s); return;
-    case 0x4208: s->htime = (uint16_t)((s->htime & 0x0FF) | ((v & 1) << 8)); hv_irq_schedule(s); return;
-    case 0x4209: s->vtime = (uint16_t)((s->vtime & 0x100) | v); hv_irq_schedule(s); return;
-    case 0x420A: s->vtime = (uint16_t)((s->vtime & 0x0FF) | ((v & 1) << 8)); hv_irq_schedule(s); return;
+    case 0x4207: s->htime = (uint16_t)((s->htime & 0x100) | v); hv_irq_schedule(s, 0); return;
+    case 0x4208: s->htime = (uint16_t)((s->htime & 0x0FF) | ((v & 1) << 8)); hv_irq_schedule(s, 0); return;
+    case 0x4209: s->vtime = (uint16_t)((s->vtime & 0x100) | v); hv_irq_schedule(s, 0); return;
+    case 0x420A: s->vtime = (uint16_t)((s->vtime & 0x0FF) | ((v & 1) << 8)); hv_irq_schedule(s, 0); return;
     case 0x420B: if (v) { sa1_catch_up(s, s->cpu.clock); gp_dma(s, v); } return;
     case 0x420C: s->hdmaen = v; return;
     case 0x420D:
@@ -975,16 +975,18 @@ void snes_map_cpu(snes_t *s) {
 
 /* ------------------------------------------------------------- timing -- */
 
-static void hv_irq_schedule(snes_t *s) {
+static void hv_irq_schedule(snes_t *s, int line_start) {
     s->hv_irq_time = -1;
     uint8_t mode = (s->nmitimen >> 4) & 3;
     if (!mode) return;
     if ((mode & 2) && s->vtime != s->vcounter) return;
     int64_t h = (mode & 1) ? (int64_t)s->htime * 4 + 14 : 10;
     int64_t t = s->line_base + h;
-    if (t < s->cpu.clock) {
-        /* Already past the point in this line. Only V-only IRQs written
-         * during their own line fire late; skip the rest. */
+    if (!line_start && t < s->cpu.clock) {
+        /* Already past the point on a mid-line register write; skip. At
+         * scanline start we keep `t` even if the previous line's last
+         * instruction slightly overshot h=10..14 so V-IRQ/H=0 IRQ is not
+         * dropped. */
         return;
     }
     s->hv_irq_time = t;
@@ -1044,6 +1046,7 @@ static void run_until(snes_t *s, int64_t t) {
             if (s->hv_irq_time >= 0 && s->cpu.clock >= s->hv_irq_time) hv_irq_fire(s);
             continue;
         }
+        s->cpu.spin_period = 0;
         int64_t end = s->cpu.clock + SYNC_SLICE;
         if (end > t) end = t;
         if (s->hv_irq_time >= 0 && s->hv_irq_time < end) {
@@ -1207,11 +1210,11 @@ static void run_frame_inner(snes_t *s) {
         } else if (s->autojoy_busy_lines > 0) {
             s->autojoy_busy_lines--;
         }
-        hv_irq_schedule(s);
-        if (s->cpu.waiting == 2) s->cpu.waiting = 0;
+        hv_irq_schedule(s, 1);
+        if (s->cpu.waiting == 2) { s->cpu.waiting = 0; s->cpu.spin_period = 0; }
         run_until(s, s->line_base + HDMA_H);
         if (line <= vis) hdma_run(s);
-        if (s->cpu.waiting == 2) s->cpu.waiting = 0;
+        if (s->cpu.waiting == 2) { s->cpu.waiting = 0; s->cpu.spin_period = 0; }
         run_until(s, s->line_base + MASTER_PER_LINE);
     }
     /* Frames are a fixed length; carry any overshoot into the next. */
@@ -1339,6 +1342,7 @@ const uint8_t *snes_iram(const snes_t *s) { return s->iram; }
 const uint16_t *snes_cgram(const snes_t *s) { return s->ppu.cgram; }
 const uint8_t *snes_oam(const snes_t *s) { return s->ppu.oam; }
 uint8_t snes_obsel(const snes_t *s) { return s->ppu.obsel; }
+uint8_t snes_bgmode(const snes_t *s) { return s->ppu.bgmode; }
 uint64_t snes_frame_count(const snes_t *s) { return s->frames; }
 
 static uint32_t fnv_bytes(const uint8_t *p, size_t n) {

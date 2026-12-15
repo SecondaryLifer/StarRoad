@@ -447,6 +447,7 @@ COLD_SIZE int cpu_handle_attn(cpu65816_t *m, int64_t until, int32_t *poll_io, in
     if (m->nmi_pending) {
         m->nmi_pending = 0;
         m->waiting = 0;
+        m->spin_period = 0;
         budget -= 2 * m->io_cost;
         m->clock = until;
         cold_interrupt(m, &budget, 0xFFEA, 0xFFFA, 0);
@@ -454,6 +455,7 @@ COLD_SIZE int cpu_handle_attn(cpu65816_t *m, int64_t until, int32_t *poll_io, in
         return 2;
     }
     if (m->irq_line) {
+        m->spin_period = 0;
         if (!(m->p & PF_I)) {
             m->waiting = 0;
             budget -= 2 * m->io_cost;
@@ -464,7 +466,7 @@ COLD_SIZE int cpu_handle_attn(cpu65816_t *m, int64_t until, int32_t *poll_io, in
         }
         m->waiting = 0;   /* WAI resumes even with I set */
     }
-    if (m->waiting == 3 && cpu_watch_fired(m)) m->waiting = 0;
+    if (m->waiting == 3 && cpu_watch_fired(m)) { m->waiting = 0; m->spin_period = 0; }
     if (m->waiting) { m->clock = until; m->idle_hit = 1; return 1; }
     return 0;
 }
@@ -474,6 +476,8 @@ COLD_SIZE int cpu_branch_idle(cpu65816_t *m, int32_t budget, uint16_t npc, uint1
     int k = cpu_idle_loop(m, m->pb, m->d, m->db, m->p, npc, bpc);
     if (k == 4 && m->idle_exitbr && m->is_scpu)
         k = cpu_spin_check(m, now, ((uint32_t)m->pb << 16) | bpc);
+    else
+        m->spin_period = 0;
     if (!k) return 0;
     m->idle_skips++;
     m->idle_hit = 1;
