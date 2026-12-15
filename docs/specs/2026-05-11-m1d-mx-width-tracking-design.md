@@ -179,7 +179,7 @@ worklist:   list[tuple[str, tuple[int, int]]]   # pending (label, entry_state)
 
 ### Conflict detection
 
-The analyzer is monotone-or-fail by design (per Q2 brainstorming decision).
+The analyzer is monotone-or-fail by design.
 Two paths into the same label with different widths is a hard error. We do
 not attempt phi-style joins. This keeps the analyzer trivial and the emitted
 C provably correct in 16-bit mode.
@@ -382,7 +382,7 @@ and registers, runs to `RTS`, asserts identical final CPU state and modified
 RAM bytes.
 
 If no real routine fits the constraints, this is surfaced immediately and
-the cadence question comes back to the user rather than being silently
+the cadence question is revisited rather than being silently
 dropped.
 
 ## 7. Open Implementation Choices

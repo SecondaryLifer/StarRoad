@@ -3,7 +3,7 @@
 The technical side of the port: performance numbers, the runtime, the SA-1
 translator, rendering and widescreen. The friendly overview is in the
 [README](../README.md); toolchain setup is in [BUILDING.md](../BUILDING.md).
-Profiling notes and design specs live in `docs/superpowers/`.
+Profiling notes and design specs live in `docs/notes/` and `docs/specs/`.
 
 ## Status
 

@@ -65,11 +65,3 @@ Even with correct pointer addresses, the boot will be dereferencing into the ROM
 - **`source/main.c`:** after `gfxInitDefault()`, mount romfs via `romfsInit()`, `fopen("romfs:/smrpg.sfc")`, read 4 MB into the bus's flat ram buffer at the right HiROM/SA-1 mapping addresses ($C0:0000-$FF:FFFF plus mirrors).
 
 After both M1o and the ROM load: boot's decompressor reads real ROM data via real pointers → terminates correctly → uploads tiles to VRAM → palette to CGRAM → enters main loop → frames render. We'd then see real game graphics in the existing CGRAM swatch + VRAM heatmap visualizations, and the M2e tile renderer can land naturally on top.
-
-## How to resume next session
-
-Tell Claude: **`continue the SMRPG port`**. The auto-memory contains the full milestone history through `m2e-pre` plus the EOD findings (memory file `project_smrpg_3ds_port.md` ends with this exact diagnosis). Claude will see this doc via the docs/ tree. The first thing it should do is brainstorm-then-plan the M1o label-resolver, dispatch the resolver implementation, then push into ROM loading.
-
-Optional more specific kickoff: **`continue the SMRPG port — start on M1o, the label-address resolver, per docs/superpowers/notes/2026-05-11-eod-state-and-next-steps.md`**.
-
-Either works. Memory will provide enough context that the next session can pick up cleanly.

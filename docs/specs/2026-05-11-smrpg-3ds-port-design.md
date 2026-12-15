@@ -56,7 +56,7 @@ SuperMarioRPG/
 ├── third_party/
 │   ├── disassembly/            # Yoshifanatic1 submodule (read-only)
 │   └── snes_spc/               # Audio core
-├── docs/superpowers/specs/     # This design doc
+├── docs/specs/                 # This design doc
 └── user/                       # gitignored: user drops smrpg.sfc here
 ```
 

@@ -39,8 +39,7 @@ hint even after:
 - Fully quitting and reopening Azahar
 
 The on-disk `.3dsx` md5 changes between rebuilds, but Azahar serves
-something else. The user prefers `.cia` per `feedback_cia_output.md`;
-suggested workflow for next session:
+something else. Suggested workflow for next session:
 1. Try `Install CIA` from Azahar menu on the freshly built
    `SuperMarioRPG.cia`
 2. Launch from Home Menu (uses Azahar's title storage, refreshed by each
@@ -71,9 +70,3 @@ suggested workflow for next session:
    transpilation bug for us to fix.
 4. **Fallback:** if Azahar caching persists despite the `.cia` path,
    look at the cache locations directly.
-
-## To resume
-
-`continue the SMRPG port — start by fixing the Azahar build-caching
-loop (try .cia install via Home Menu), then test M2 per
-docs/superpowers/notes/2026-05-13-eod-azahar-cache-block.md`

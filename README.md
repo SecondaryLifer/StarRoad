@@ -87,5 +87,3 @@ Star Road is a fan project. It is not affiliated with or endorsed by Nintendo or
 Square Enix. *Super Mario RPG* is a trademark of Nintendo. This repository and the
 ROM-free builds contain no game data: graphics, music and text are read from the
 player's own ROM. The screenshots show the game running on the port.
-
-Some code has been generated / checked using LLMs.

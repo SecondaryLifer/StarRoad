@@ -1,6 +1,5 @@
 # M1b Stack + Arithmetic + Logic Implementation Plan
 
-> **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:executing-plans to implement task-by-task.
 
 **Goal:** Extend the M1a vertical slice with the next layer of opcodes that real SMRPG routines need: stack push/pull, arithmetic (carry-aware), and bitwise logic. Diff-harness must continue to pass bit-for-bit against the reference interpreter on every new opcode plus at least one real disassembly routine that uses them.
 
@@ -35,7 +34,7 @@ No new files. Modifications only:
 
 - [ ] **Step 1: Append failing tests**
 
-Add to `/home/nekomian/ClaudeProjects/SuperMarioRPG/tools/tests/test_decoder.py`:
+Add to `tools/tests/test_decoder.py`:
 
 ```python
 
@@ -64,12 +63,12 @@ def test_decode_and_absolute(tmp_path: Path) -> None:
 - [ ] **Step 2: Run, confirm fail (unsupported opcode errors)**
 
 ```bash
-cd /home/nekomian/ClaudeProjects/SuperMarioRPG && .venv/bin/pytest tools/tests/test_decoder.py -v
+.venv/bin/pytest tools/tests/test_decoder.py -v
 ```
 
 - [ ] **Step 3: Extend `_SUPPORTED` in decoder**
 
-Edit `/home/nekomian/ClaudeProjects/SuperMarioRPG/tools/refsim/decoder.py`. Replace:
+Edit `tools/refsim/decoder.py`. Replace:
 
 ```python
 _SUPPORTED = {
@@ -115,7 +114,7 @@ with:
 - [ ] **Step 4: Run, confirm green**
 
 ```bash
-cd /home/nekomian/ClaudeProjects/SuperMarioRPG && .venv/bin/pytest tools/tests/test_decoder.py -v
+.venv/bin/pytest tools/tests/test_decoder.py -v
 ```
 Expected: 8 pass (5 old + 3 new).
 
@@ -134,7 +133,7 @@ git commit -m "feat(refsim): decoder accepts M1b opcodes (stack + arith + logic)
 
 - [ ] **Step 1: Append failing tests**
 
-Add to `/home/nekomian/ClaudeProjects/SuperMarioRPG/tools/tests/test_refsim_cpu.py`:
+Add to `tools/tests/test_refsim_cpu.py`:
 
 ```python
 
@@ -192,12 +191,12 @@ def test_run_php_plp_round_trip() -> None:
 - [ ] **Step 2: Run, confirm fail (unhandled opcode)**
 
 ```bash
-cd /home/nekomian/ClaudeProjects/SuperMarioRPG && .venv/bin/pytest tools/tests/test_refsim_cpu.py -v
+.venv/bin/pytest tools/tests/test_refsim_cpu.py -v
 ```
 
 - [ ] **Step 3: Add stack helpers and 4 executor branches**
 
-Edit `/home/nekomian/ClaudeProjects/SuperMarioRPG/tools/refsim/cpu.py`. Add these helpers **above** the `execute` function:
+Edit `tools/refsim/cpu.py`. Add these helpers **above** the `execute` function:
 
 ```python
 def _push8(cpu: "CpuState", mem: Memory, val: int) -> None:
@@ -232,7 +231,7 @@ Then **inside** `execute`, before the `RTS` branch, insert:
 - [ ] **Step 4: Run, confirm green + commit**
 
 ```bash
-cd /home/nekomian/ClaudeProjects/SuperMarioRPG && .venv/bin/pytest tools/tests/test_refsim_cpu.py -v
+.venv/bin/pytest tools/tests/test_refsim_cpu.py -v
 git add tools/refsim/cpu.py tools/tests/test_refsim_cpu.py
 git commit -m "feat(refsim): implement PHA/PLA/PHP/PLP with 8-bit native-mode stack"
 ```
@@ -392,7 +391,7 @@ Add executor branches inside `execute()` (alongside the existing arithmetic ops)
 - [ ] **Step 4: Confirm green + commit**
 
 ```bash
-cd /home/nekomian/ClaudeProjects/SuperMarioRPG && .venv/bin/pytest tools/tests/test_refsim_cpu.py -v
+.venv/bin/pytest tools/tests/test_refsim_cpu.py -v
 git add tools/refsim/cpu.py tools/tests/test_refsim_cpu.py
 git commit -m "feat(refsim): implement ADC/SBC with C/V flags (D=1 unsupported)"
 ```
@@ -469,7 +468,7 @@ Inside `execute()`:
 - [ ] **Step 3: Confirm green + commit**
 
 ```bash
-cd /home/nekomian/ClaudeProjects/SuperMarioRPG && .venv/bin/pytest tools/tests/test_refsim_cpu.py -v
+.venv/bin/pytest tools/tests/test_refsim_cpu.py -v
 git add tools/refsim/cpu.py tools/tests/test_refsim_cpu.py
 git commit -m "feat(refsim): implement AND/ORA/EOR bitwise ops"
 ```
@@ -598,7 +597,7 @@ Inside `_emit_insn` in `tools/transpile_65c816.py`, add these branches (place th
 - [ ] **Step 3: Confirm green + commit**
 
 ```bash
-cd /home/nekomian/ClaudeProjects/SuperMarioRPG && .venv/bin/pytest tools/tests/test_transpile_65c816.py -v
+.venv/bin/pytest tools/tests/test_transpile_65c816.py -v
 git add tools/transpile_65c816.py tools/tests/test_transpile_65c816.py
 git commit -m "feat(tools): transpiler emits C for PHA/PLA/PHP/PLP/ADC/SBC/AND/ORA/EOR"
 ```
@@ -657,7 +656,7 @@ Add to the existing `@pytest.mark.parametrize` list:
 Run the scout script (adapt from M1a):
 
 ```bash
-cd /home/nekomian/ClaudeProjects/SuperMarioRPG && .venv/bin/python3 <<'EOF'
+.venv/bin/python3 <<'EOF'
 import re
 from pathlib import Path
 SUPPORTED = {"LDA","STA","LDX","STX","INC","DEC","BNE","BEQ","BRA","JMP","RTS",
@@ -704,7 +703,7 @@ Pick one and add as another parametrise case (inline the asm text in the test).
 - [ ] **Step 3: Run, commit**
 
 ```bash
-cd /home/nekomian/ClaudeProjects/SuperMarioRPG && .venv/bin/pytest tools/tests/ -v
+.venv/bin/pytest tools/tests/ -v
 git add tools/tests/test_diff_transpile_vs_ref.py
 git commit -m "test(diff): cover M1b stack/arith/logic + one real routine"
 ```
@@ -716,7 +715,7 @@ git commit -m "test(diff): cover M1b stack/arith/logic + one real routine"
 - [ ] **Step 1: Full Python test suite**
 
 ```bash
-cd /home/nekomian/ClaudeProjects/SuperMarioRPG && .venv/bin/pytest tools/tests/ -q
+.venv/bin/pytest tools/tests/ -q
 ```
 Expected: all pass; count grows from 40 to ~55+.
 
@@ -736,22 +735,3 @@ git tag -a m1b -m "M1b: stack + arithmetic + logic opcodes added, diff-verified"
 git tag
 ```
 
----
-
-## Self-review summary
-
-**Spec coverage (against design doc Section 5):**
-- ✔ Stack ops in interpreter + transpiler (PHA/PLA/PHP/PLP) — Tasks 2, 5
-- ✔ Arithmetic with C/V flags (ADC/SBC) — Tasks 3, 5
-- ✔ Logic ops (AND/ORA/EOR) — Tasks 4, 5
-- ✔ Diff-harness coverage for new opcodes — Task 6
-- ✔ Real-disassembly routine verified — Task 6
-- Defer: JSR/JSL/RTL (needs M/X width for return-address push width) → M1c or later
-- Defer: PHB/PLB/PHD/PLD (bank/direct stack) → M1c
-- Defer: BCD (D=1) — explicitly errors
-
-**Placeholder scan:** none.
-
-**Type consistency:** SP is the same field (`cpu->sp` / `cpu.sp`) on both sides, treated as 16-bit. C carry / overflow bits use the same masks (0x01, 0x40) the M1a `_set_zn8` uses for Z/N — flag-bit layout is consistent throughout.
-
-**Scope:** 9 opcodes only. No M/X width tracking. No JSR/RTL. No BCD. Each is its own future plan.

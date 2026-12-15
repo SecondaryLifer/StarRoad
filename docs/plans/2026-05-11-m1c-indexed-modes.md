@@ -1,6 +1,5 @@
 # M1c Indexed Addressing Modes Implementation Plan
 
-> **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:executing-plans.
 
 **Goal:** Add the three most-common indexed addressing modes — **DP,X**, **ABS,X**, and **ABS,Y** — for the opcodes already supported through M1b. After M1c the transpiler can handle table-lookup-style code that dominates real disassembly routines.
 
@@ -33,7 +32,7 @@ No new files.
 
 - [ ] **Step 1: Append failing tests**
 
-Add to `/home/nekomian/ClaudeProjects/SuperMarioRPG/tools/tests/test_decoder.py`:
+Add to `tools/tests/test_decoder.py`:
 
 ```python
 
@@ -61,7 +60,7 @@ def test_decode_lda_abs_y(tmp_path: Path) -> None:
 
 - [ ] **Step 2: Extend AddrMode + parser**
 
-Edit `/home/nekomian/ClaudeProjects/SuperMarioRPG/tools/refsim/decoder.py`. Replace the `AddrMode` class with:
+Edit `tools/refsim/decoder.py`. Replace the `AddrMode` class with:
 
 ```python
 class AddrMode(enum.Enum):
@@ -122,7 +121,7 @@ def _parse_insn(line: str) -> Instruction | None:
 - [ ] **Step 3: Confirm tests green + commit**
 
 ```bash
-cd /home/nekomian/ClaudeProjects/SuperMarioRPG && .venv/bin/pytest tools/tests/test_decoder.py -v
+.venv/bin/pytest tools/tests/test_decoder.py -v
 git add tools/refsim/decoder.py tools/tests/test_decoder.py
 git commit -m "feat(refsim): decoder recognises DP,X / ABS,X / ABS,Y operand syntax"
 ```
@@ -133,7 +132,7 @@ git commit -m "feat(refsim): decoder recognises DP,X / ABS,X / ABS,Y operand syn
 
 - [ ] **Step 1: Append failing tests**
 
-Add to `/home/nekomian/ClaudeProjects/SuperMarioRPG/tools/tests/test_refsim_cpu.py`:
+Add to `tools/tests/test_refsim_cpu.py`:
 
 ```python
 
@@ -196,7 +195,7 @@ def test_run_sta_dp_x_writes_indexed() -> None:
 
 - [ ] **Step 2: Extend `_effective_addr`**
 
-In `/home/nekomian/ClaudeProjects/SuperMarioRPG/tools/refsim/cpu.py`, replace:
+In `tools/refsim/cpu.py`, replace:
 
 ```python
 def _effective_addr(insn: Instruction, cpu: "CpuState") -> int:
@@ -228,7 +227,7 @@ def _effective_addr(insn: Instruction, cpu: "CpuState") -> int:
 - [ ] **Step 3: Confirm green + commit**
 
 ```bash
-cd /home/nekomian/ClaudeProjects/SuperMarioRPG && .venv/bin/pytest tools/tests/test_refsim_cpu.py -v
+.venv/bin/pytest tools/tests/test_refsim_cpu.py -v
 git add tools/refsim/cpu.py tools/tests/test_refsim_cpu.py
 git commit -m "feat(refsim): _effective_addr handles DP,X / ABS,X / ABS,Y"
 ```
@@ -239,7 +238,7 @@ git commit -m "feat(refsim): _effective_addr handles DP,X / ABS,X / ABS,Y"
 
 - [ ] **Step 1: Append failing test**
 
-Add to `/home/nekomian/ClaudeProjects/SuperMarioRPG/tools/tests/test_transpile_65c816.py`:
+Add to `tools/tests/test_transpile_65c816.py`:
 
 ```python
 
@@ -264,7 +263,7 @@ def test_emit_routine_with_indexed_modes(tmp_path: Path) -> None:
 
 - [ ] **Step 2: Extend `_ea()`**
 
-In `/home/nekomian/ClaudeProjects/SuperMarioRPG/tools/transpile_65c816.py`, replace `_ea`:
+In `tools/transpile_65c816.py`, replace `_ea`:
 
 ```python
 def _ea(insn: Instruction) -> str:
@@ -293,7 +292,7 @@ This already handles the new modes correctly since `_ea(insn)` now covers them. 
 - [ ] **Step 3: Confirm green + commit**
 
 ```bash
-cd /home/nekomian/ClaudeProjects/SuperMarioRPG && .venv/bin/pytest tools/tests/test_transpile_65c816.py -v
+.venv/bin/pytest tools/tests/test_transpile_65c816.py -v
 git add tools/transpile_65c816.py tools/tests/test_transpile_65c816.py
 git commit -m "feat(tools): transpiler emits C effective-addr for indexed modes"
 ```
@@ -304,7 +303,7 @@ git commit -m "feat(tools): transpiler emits C effective-addr for indexed modes"
 
 - [ ] **Step 1: Append diff cases**
 
-Add to the parametrise list in `/home/nekomian/ClaudeProjects/SuperMarioRPG/tools/tests/test_diff_transpile_vs_ref.py`:
+Add to the parametrise list in `tools/tests/test_diff_transpile_vs_ref.py`:
 
 ```python
     # M1c: DP,X load + store. X=3 so we touch [0x10..0x13] and [0x20..0x23].
@@ -338,7 +337,7 @@ Use the same scout script as M1b but with M1c opcodes added to SUPPORTED, and re
 - [ ] **Step 3: Confirm all diff tests pass + commit**
 
 ```bash
-cd /home/nekomian/ClaudeProjects/SuperMarioRPG && .venv/bin/pytest tools/tests/test_diff_transpile_vs_ref.py -v
+.venv/bin/pytest tools/tests/test_diff_transpile_vs_ref.py -v
 git add tools/tests/test_diff_transpile_vs_ref.py
 git commit -m "test(diff): cover M1c indexed modes + one real routine"
 ```
@@ -348,22 +347,10 @@ git commit -m "test(diff): cover M1c indexed modes + one real routine"
 ## Task 5: Tag m1c
 
 ```bash
-cd /home/nekomian/ClaudeProjects/SuperMarioRPG && \
-  .venv/bin/pytest tools/tests/ -q && \
+.venv/bin/pytest tools/tests/ -q && \
   docker run --rm -v "$(pwd)":/work -w /work devkitpro/devkitarm:latest rm -rf build SuperMarioRPG.3dsx SuperMarioRPG.elf SuperMarioRPG.smdh SuperMarioRPG.cia && \
   make -j4 && \
   ls -la SuperMarioRPG.3dsx SuperMarioRPG.cia && \
   git tag -a m1c -m "M1c: indexed addressing (DP,X / ABS,X / ABS,Y) for all M1b opcodes"
 ```
 
----
-
-## Self-review
-
-**Spec coverage:** ✔ DP,X / ABS,X / ABS,Y for LDA/STA/LDX/STX/ADC/SBC/AND/ORA/EOR. Defer: DP,Y / LONG / (DP) / (DP),Y / (DP,X) to future M1c.1/M1c.2.
-
-**Placeholder scan:** none.
-
-**Type consistency:** all addressing modes route through `_effective_addr` (refsim) and `_ea()` (transpiler) — both functions handle the same enum set with parallel semantics. The 65c816 "ABS,X wraps within the data bank" rule is enforced identically in both: `(db << 16) | ((operand + x) & 0xFFFF)`.
-
-**Scope:** session-sized. Roughly 30–40 minutes by the M1b pace.

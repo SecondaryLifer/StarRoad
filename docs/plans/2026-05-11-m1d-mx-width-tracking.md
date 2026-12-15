@@ -1,6 +1,5 @@
 # M1d M/X Width Tracking Implementation Plan
 
-> **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
 **Goal:** Make the transpiler emit native-width 8- or 16-bit C for every M-/X-sensitive opcode by statically tracking M/X bits per routine; ship a real disassembled routine that exercises a mid-flight `REP`/`SEP` width transition.
 
@@ -8,7 +7,7 @@
 
 **Tech Stack:** Python 3 (refsim, transpiler, tests via pytest), C99 (emitted code + diff harness, compiled with host gcc).
 
-**Spec:** `docs/superpowers/specs/2026-05-11-m1d-mx-width-tracking-design.md`
+**Spec:** `docs/specs/2026-05-11-m1d-mx-width-tracking-design.md`
 
 **Cumulative test target:** 73 tests today → ~120+ tests after this milestone.
 
@@ -2507,7 +2506,7 @@ Likely candidates (from prior scanning during the spec phase):
 
 - `CODE_C08073` is a complete routine but uses `CLI` (out of scope).
 
-If no complete real routine fits, the spec explicitly allows surfacing this and bringing it back to the user. Don't fabricate.
+If no complete real routine fits, revisit the spec constraints rather than fabricating a test case.
 
 - [ ] **Step 11.2: Add the chosen routine as a parametrize case**
 
@@ -2543,7 +2542,7 @@ git add tools/tests/test_diff_transpile_vs_ref.py
 git commit -m "test(diff): cover real M1d routine <CODE_LABEL> with mid-flight REP/SEP"
 ```
 
-If no real routine fits the constraints, instead of committing a fabricated case, stop and surface the gap to the user. Do not add a synthetic-looking case under the "real routine" comment.
+If no real routine fits the constraints, revisit the constraints rather than adding a synthetic case under the "real routine" comment.
 
 ---
 
@@ -2570,60 +2569,4 @@ git tag --list | tail -5
 
 Expected: `m0`, `m1a`, `m1b`, `m1c`, `m1d`.
 
-- [ ] **Step 12.4: Update memory**
 
-Append a one-line update to `/home/nekomian/.claude/projects/-home-nekomian-ClaudeProjects-SuperMarioRPG/memory/project_smrpg_3ds_port.md` under the "Tags as of …" line listing m1d alongside m1a/m1b/m1c, and add a one-line description matching the existing pattern. Bump the date stamp at the top of the file from 2026-05-11 to today's date.
-
----
-
-## Self-Review
-
-Pre-commit checklist applied to this plan against the spec:
-
-**Spec coverage**
-
-| Spec section | Implementing task(s) |
-|---|---|
-| §1 Goals — static M/X tracking | Task 4 |
-| §1 Goals — helper opcode pack | Tasks 1, 3, 6 |
-| §1 Goals — bit-exact diff in both widths | Task 10 |
-| §1 Goals — real routine with mid-flight REP/SEP | Task 11 |
-| §2 New module `widths.py` | Task 4 |
-| §2 Decoder gains opcodes + directive | Task 1 |
-| §2 `Instruction` width fields | Task 2 |
-| §2 Refsim live-`P` fallback | Task 5 (`_a_width`/`_x_width` helpers) |
-| §2 Transpiler width-dispatch | Task 7 |
-| §2 `LOAD16`/`STORE16` macros | Task 7 |
-| §2 Failure path skip+stub+alias | Task 8 |
-| §3 Width analyzer algorithm | Task 4 |
-| §3 Width transition rules | Task 4 (REP/SEP imm-bit handling) |
-| §3 Conflict detection | Task 4 (worklist join check) |
-| §4 Per-opcode emit dispatch | Task 7 |
-| §4 16-bit emit shapes table | Task 7 (concrete C verbatim) |
-| §4 REP/SEP emission | Task 6 |
-| §4 New runtime helpers | Inlined at emission per existing pattern (note: spec described named helpers; we kept inline emission for consistency with `_set_zn8` style — same observable output, fewer files) |
-| §5 Refsim handler width branches | Task 5 |
-| §5 New 16-bit ALU semantics | Task 5 |
-| §5 New flag-only opcodes | Task 3 |
-| §5 New branches | Task 3 |
-| §6 Layer 0 smoke + cumulative tests | Task 9, Task 12 |
-| §6 Layer 1 analyzer unit tests | Task 4 |
-| §6 Layer 2 per-opcode diff | Task 10 |
-| §6 Layer 3 real-routine diff | Task 11 |
-| §7 Open implementation choices | Resolved inline as encountered; 8/16 helper inlining chosen (see §4 row above) |
-
-**Placeholder scan:** No "TBD" / "TODO" / "implement later" inside step bodies. The only forward-pointers are the explicit "(existing 8-bit fall-through)" notes in Task 7 — they reference code blocks defined verbatim in Task 6.
-
-**Type consistency:** `Instruction.a_width` / `Instruction.x_width` used consistently as `int | None`. `entry` dict uses string keys `"a"` / `"x"` consistently across decoder, analyzer, and tests. Helper names (`_a_width`, `_x_width`, `_read_op`, `_write_a`, `_write_xr`, `_write_mem`, `_adc`, `_sbc`, `_cmp`) used consistently.
-
-**Spec deviation flagged:** Spec §4 said "New runtime helpers (alongside `set_nz8` / `adc8` / `sbc8`)" but the codebase has no such C helpers — the existing emitter inlines flag-update C. Plan keeps that style. The observable C output matches what the spec was describing; only the internal organization differs.
-
----
-
-Plan complete and saved to `docs/superpowers/plans/2026-05-11-m1d-mx-width-tracking.md`. Two execution options:
-
-**1. Subagent-Driven (recommended)** — I dispatch a fresh subagent per task, review between tasks, fast iteration
-
-**2. Inline Execution** — Execute tasks in this session using executing-plans, batch execution with checkpoints
-
-Which approach?

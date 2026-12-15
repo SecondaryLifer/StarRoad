@@ -36,7 +36,7 @@ unmeasured.
 `tools/host/inputs/input_newgame.txt` reaches gameplay: START at frame 1500, A presses
 through file select, type "A", START, A on Done, then A every 150 frames.
 
-## Things learned (also in the vault)
+## Things learned
 
 - **S-CPU/SA-1 interleave must be fine.** At 96 master clocks the Bowser's
   Keep flyover streamed a stale tilemap row (stray BG tiles); 48 and below

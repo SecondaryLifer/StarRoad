@@ -1,6 +1,5 @@
 # M0 Foundation Implementation Plan
 
-> **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
 **Goal:** Scaffold the Super Mario RPG → Nintendo 3DS native port repository with a buildable `.3dsx` splash app, a ROM extractor that validates the user's ROM by SHA-256, a 65c816 → C transpiler skeleton that proves the build pipeline, and a static bottom-screen party-panel mockup.
 
@@ -55,7 +54,7 @@ Expected: paths printed for both, Python ≥ 3.9.
 Run: `ls /opt/devkitpro/devkitARM/bin/arm-none-eabi-gcc 2>&1`
 Expected: the path is listed.
 
-If it is not installed, stop here and tell the user to follow the install instructions in `BUILDING.md` (which is created in Task 5). For Arch / CachyOS the canonical path is:
+If it is not installed, follow the install instructions in `BUILDING.md` (created in Task 5). For Arch / CachyOS the canonical path is:
 
 ```bash
 # Run as the user, NOT as root for the second command
@@ -71,10 +70,10 @@ The plan can proceed without devkitPro installed up to and including Task 15. On
 
 - [ ] **Step 3: Confirm the user-supplied ROM is in the project root**
 
-Run: `ls "/home/nekomian/ClaudeProjects/SuperMarioRPG/Super Mario RPG - Legend of the Seven Stars (USA).sfc"`
+Run: `ls "Super Mario RPG - Legend of the Seven Stars (USA).sfc"`
 Expected: file exists, 4,194,304 bytes.
 
-If missing, stop and ask the user where the ROM is.
+Place the ROM dump in the project root before continuing.
 
 ---
 
@@ -85,11 +84,9 @@ If missing, stop and ask the user where the ROM is.
 
 - [ ] **Step 1: Initialize the repo**
 
-Run from `/home/nekomian/ClaudeProjects/SuperMarioRPG`:
+Run from the project root:
 ```bash
 git init -b main
-git config user.name "nekomian"
-git config user.email "claude@nekomian.pro"
 ```
 Expected: `Initialized empty Git repository`.
 
@@ -122,10 +119,10 @@ Expected listing (order may vary):
 
 - [ ] **Step 4: Add placeholder files so empty directories are tracked**
 
-Use the Write tool to create these three empty files:
-- `/home/nekomian/ClaudeProjects/SuperMarioRPG/user/.gitkeep`
-- `/home/nekomian/ClaudeProjects/SuperMarioRPG/romfs/.gitkeep`
-- `/home/nekomian/ClaudeProjects/SuperMarioRPG/source/game/generated/.gitkeep`
+Create these three empty files:
+- `user/.gitkeep`
+- `romfs/.gitkeep`
+- `source/game/generated/.gitkeep`
 
 Each file is zero bytes (write empty string content).
 
@@ -185,7 +182,7 @@ Expected: one commit.
 
 - [ ] **Step 1: Write the file**
 
-Use the Write tool to create `/home/nekomian/ClaudeProjects/SuperMarioRPG/.gitignore` with this exact content:
+Create `.gitignore` with this exact content:
 
 ```gitignore
 # User-supplied ROM and extracted assets — never commit Nintendo IP
@@ -244,17 +241,17 @@ git commit -m "chore: add .gitignore (excludes ROM, build output, venv)"
 
 Run:
 ```bash
-mv "/home/nekomian/ClaudeProjects/SuperMarioRPG/Super Mario RPG - Legend of the Seven Stars (USA).sfc" \
-   "/home/nekomian/ClaudeProjects/SuperMarioRPG/user/smrpg.sfc"
+mv "Super Mario RPG - Legend of the Seven Stars (USA).sfc" \
+   "user/smrpg.sfc"
 ```
 Expected: no output. The original filename is gone, `user/smrpg.sfc` exists.
 
 - [ ] **Step 2: Verify SHA-256 matches the value baked into the plan**
 
-Run: `sha256sum /home/nekomian/ClaudeProjects/SuperMarioRPG/user/smrpg.sfc`
+Run: `sha256sum user/smrpg.sfc`
 Expected: `740646f3535bfb365ca44e70d46ab433467b142bd84010393070bd0b141af853  user/smrpg.sfc`
 
-If the hash differs, stop and tell the user — the rest of the plan assumes this exact dump.
+Verify the SHA-256 matches before continuing — the rest of the plan assumes this exact dump.
 
 - [ ] **Step 3: Verify .gitignore is doing its job**
 
@@ -275,7 +272,7 @@ The ROM is not committed and nothing else changed.
 
 - [ ] **Step 1: Write README.md**
 
-Use the Write tool to create `/home/nekomian/ClaudeProjects/SuperMarioRPG/README.md`:
+Create `README.md`:
 
 ````markdown
 # SMRPG → 3DS Native Port
@@ -292,7 +289,7 @@ A 65c816-to-C static recompiler plus a hand-written 3DS runtime (software PPU, S
 
 * An SNES emulator. snes9x_3ds exists.
 * A distribution of any copyrighted material. **No Nintendo IP is committed to this repository, ever.** You must dump your own legally-owned ROM and place it at `user/smrpg.sfc`.
-* A finished project. See `docs/superpowers/specs/` for the full roadmap.
+* A finished project. See `docs/specs/` for the full roadmap.
 
 ## Build
 
@@ -300,7 +297,7 @@ See `BUILDING.md`.
 
 ## Design
 
-See `docs/superpowers/specs/2026-05-11-smrpg-3ds-port-design.md`.
+See `docs/specs/2026-05-11-smrpg-3ds-port-design.md`.
 
 ## Legal
 
@@ -309,7 +306,7 @@ The repository ships only original code and references to upstream open-source w
 
 - [ ] **Step 2: Write BUILDING.md**
 
-Use the Write tool to create `/home/nekomian/ClaudeProjects/SuperMarioRPG/BUILDING.md`:
+Create `BUILDING.md`:
 
 ````markdown
 # Building
@@ -394,7 +391,7 @@ git commit -m "docs: add README and contributor build instructions"
 
 - [ ] **Step 1: Write tools/requirements.txt**
 
-Use the Write tool to create `/home/nekomian/ClaudeProjects/SuperMarioRPG/tools/requirements.txt`:
+Create `tools/requirements.txt`:
 
 ```
 pytest>=7.0
@@ -404,7 +401,7 @@ pytest>=7.0
 
 Run:
 ```bash
-python3 -m venv /home/nekomian/ClaudeProjects/SuperMarioRPG/.venv
+python3 -m venv .venv
 ```
 Expected: no output, `.venv/` directory created.
 
@@ -412,13 +409,13 @@ Expected: no output, `.venv/` directory created.
 
 Run:
 ```bash
-/home/nekomian/ClaudeProjects/SuperMarioRPG/.venv/bin/pip install -r /home/nekomian/ClaudeProjects/SuperMarioRPG/tools/requirements.txt
+.venv/bin/pip install -r tools/requirements.txt
 ```
 Expected: successful install of pytest and its dependencies.
 
 - [ ] **Step 4: Verify pytest works**
 
-Run: `/home/nekomian/ClaudeProjects/SuperMarioRPG/.venv/bin/pytest --version`
+Run: `.venv/bin/pytest --version`
 Expected: `pytest 7.x.y` or similar.
 
 - [ ] **Step 5: Commit**
@@ -443,13 +440,13 @@ git commit -m "chore: pin Python dev dependencies (pytest)"
 
 - [ ] **Step 1: Create empty __init__.py files so pytest sees the package**
 
-Use the Write tool to create two zero-byte files:
-- `/home/nekomian/ClaudeProjects/SuperMarioRPG/tools/__init__.py`
-- `/home/nekomian/ClaudeProjects/SuperMarioRPG/tools/tests/__init__.py`
+Create two zero-byte files:
+- `tools/__init__.py`
+- `tools/tests/__init__.py`
 
 - [ ] **Step 2: Write the failing test**
 
-Use the Write tool to create `/home/nekomian/ClaudeProjects/SuperMarioRPG/tools/tests/test_extract_rom.py`:
+Create `tools/tests/test_extract_rom.py`:
 
 ```python
 """Tests for tools/extract_rom.py."""
@@ -501,13 +498,13 @@ def test_expected_sha256_is_lowercase_hex_64_chars() -> None:
 
 Run:
 ```bash
-cd /home/nekomian/ClaudeProjects/SuperMarioRPG && .venv/bin/pytest tools/tests/test_extract_rom.py -v
+.venv/bin/pytest tools/tests/test_extract_rom.py -v
 ```
 Expected: tests fail with `ImportError` or `ModuleNotFoundError: No module named 'tools.extract_rom'`.
 
 - [ ] **Step 4: Write the minimal implementation**
 
-Use the Write tool to create `/home/nekomian/ClaudeProjects/SuperMarioRPG/tools/extract_rom.py`:
+Create `tools/extract_rom.py`:
 
 ```python
 """Extract assets from the user's Super Mario RPG ROM.
@@ -579,7 +576,7 @@ if __name__ == "__main__":
 
 Run:
 ```bash
-cd /home/nekomian/ClaudeProjects/SuperMarioRPG && .venv/bin/pytest tools/tests/test_extract_rom.py -v
+.venv/bin/pytest tools/tests/test_extract_rom.py -v
 ```
 Expected: all four tests pass.
 
@@ -587,7 +584,7 @@ Expected: all four tests pass.
 
 Run:
 ```bash
-cd /home/nekomian/ClaudeProjects/SuperMarioRPG && .venv/bin/python -m tools.extract_rom
+.venv/bin/python -m tools.extract_rom
 ```
 Expected output: `ROM user/smrpg.sfc validated; SHA-256 OK`. Exit code 0.
 
@@ -611,7 +608,7 @@ The asset chosen for M0 is the SNES internal ROM header at offset `0x7FC0` (21 b
 
 - [ ] **Step 1: Add the failing test**
 
-Use the Edit tool to append to `/home/nekomian/ClaudeProjects/SuperMarioRPG/tools/tests/test_extract_rom.py` (append after the last existing test):
+Append to `tools/tests/test_extract_rom.py` (append after the last existing test):
 
 ```python
 
@@ -649,13 +646,13 @@ def test_extract_header_rejects_too_short(tmp_path: Path) -> None:
 
 Run:
 ```bash
-cd /home/nekomian/ClaudeProjects/SuperMarioRPG && .venv/bin/pytest tools/tests/test_extract_rom.py -v
+.venv/bin/pytest tools/tests/test_extract_rom.py -v
 ```
 Expected: the two new tests fail with `ImportError: cannot import name 'extract_internal_header'`.
 
 - [ ] **Step 3: Implement extract_internal_header**
 
-Use the Edit tool on `/home/nekomian/ClaudeProjects/SuperMarioRPG/tools/extract_rom.py`. Replace:
+Edit `tools/extract_rom.py`. Replace:
 
 ```python
 def validate_rom(path: Path, expected_sha256: str = EXPECTED_SHA256) -> None:
@@ -735,7 +732,7 @@ def main(argv: list[str] | None = None) -> int:
 
 Run:
 ```bash
-cd /home/nekomian/ClaudeProjects/SuperMarioRPG && .venv/bin/pytest tools/tests/test_extract_rom.py -v
+.venv/bin/pytest tools/tests/test_extract_rom.py -v
 ```
 Expected: all six tests pass.
 
@@ -743,7 +740,7 @@ Expected: all six tests pass.
 
 Run:
 ```bash
-cd /home/nekomian/ClaudeProjects/SuperMarioRPG && .venv/bin/python -m tools.extract_rom
+.venv/bin/python -m tools.extract_rom
 ls -la romfs/snes_header.bin
 ```
 Expected: `romfs/snes_header.bin` exists, exactly 21 bytes. (The bytes encode the title "SUPER MARIOR RPG     " padded with spaces — sanity check with `xxd romfs/snes_header.bin` if curious.)
@@ -768,7 +765,7 @@ The M0 transpiler is intentionally trivial: it reads a single `.asm` file, locat
 
 - [ ] **Step 1: Write the failing test**
 
-Use the Write tool to create `/home/nekomian/ClaudeProjects/SuperMarioRPG/tools/tests/test_transpile_65c816.py`:
+Create `tools/tests/test_transpile_65c816.py`:
 
 ```python
 """Tests for tools/transpile_65c816.py."""
@@ -827,13 +824,13 @@ def test_parse_first_label_errors_on_missing_file(tmp_path: Path) -> None:
 
 Run:
 ```bash
-cd /home/nekomian/ClaudeProjects/SuperMarioRPG && .venv/bin/pytest tools/tests/test_transpile_65c816.py -v
+.venv/bin/pytest tools/tests/test_transpile_65c816.py -v
 ```
 Expected: all four tests fail with `ModuleNotFoundError`.
 
 - [ ] **Step 3: Implement parse_first_label**
 
-Use the Write tool to create `/home/nekomian/ClaudeProjects/SuperMarioRPG/tools/transpile_65c816.py`:
+Create `tools/transpile_65c816.py`:
 
 ```python
 """Static recompiler from 65c816 assembly to C.
@@ -918,7 +915,7 @@ if __name__ == "__main__":
 
 Run:
 ```bash
-cd /home/nekomian/ClaudeProjects/SuperMarioRPG && .venv/bin/pytest tools/tests/test_transpile_65c816.py -v
+.venv/bin/pytest tools/tests/test_transpile_65c816.py -v
 ```
 Expected: all four tests pass.
 
@@ -940,7 +937,7 @@ git commit -m "feat(tools): transpiler skeleton parses first label in .asm file"
 
 - [ ] **Step 1: Add the failing emission tests**
 
-Use the Edit tool to append to `/home/nekomian/ClaudeProjects/SuperMarioRPG/tools/tests/test_transpile_65c816.py`:
+Append to `tools/tests/test_transpile_65c816.py`:
 
 ```python
 
@@ -990,13 +987,13 @@ def test_emit_stub_rejects_invalid_label_name(tmp_path: Path) -> None:
 
 Run:
 ```bash
-cd /home/nekomian/ClaudeProjects/SuperMarioRPG && .venv/bin/pytest tools/tests/test_transpile_65c816.py -v
+.venv/bin/pytest tools/tests/test_transpile_65c816.py -v
 ```
 Expected: the two new tests fail with `ImportError: cannot import name 'emit_stub'`.
 
 - [ ] **Step 3: Implement emit_stub and wire it into main**
 
-Use the Edit tool on `/home/nekomian/ClaudeProjects/SuperMarioRPG/tools/transpile_65c816.py`. Replace the `main` function and everything below it with:
+Edit `tools/transpile_65c816.py`. Replace the `main` function and everything below it with:
 
 ```python
 _IDENT_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
@@ -1081,7 +1078,7 @@ if __name__ == "__main__":
 
 Run:
 ```bash
-cd /home/nekomian/ClaudeProjects/SuperMarioRPG && .venv/bin/pytest tools/tests/test_transpile_65c816.py -v
+.venv/bin/pytest tools/tests/test_transpile_65c816.py -v
 ```
 Expected: all six tests pass.
 
@@ -1108,12 +1105,12 @@ These are build outputs, gitignored.
 
 Run:
 ```bash
-ls /home/nekomian/ClaudeProjects/SuperMarioRPG/third_party/disassembly/*.asm 2>/dev/null | head -5
+ls third_party/disassembly/*.asm 2>/dev/null | head -5
 ```
 
 If no files are listed in the root, look one level deeper:
 ```bash
-find /home/nekomian/ClaudeProjects/SuperMarioRPG/third_party/disassembly -maxdepth 3 -name "*.asm" 2>/dev/null | head -5
+find third_party/disassembly -maxdepth 3 -name "*.asm" 2>/dev/null | head -5
 ```
 
 Choose the lexicographically first `.asm` file that has at least one label. Record its path. (For documentation: as of the pinned submodule commit, expect to find files like `SMRPG.asm`, `Memory.asm`, etc.)
@@ -1122,8 +1119,7 @@ Choose the lexicographically first `.asm` file that has at least one label. Reco
 
 Run (replacing `<PATH>` with the path chosen in Step 1):
 ```bash
-cd /home/nekomian/ClaudeProjects/SuperMarioRPG && \
-  .venv/bin/python -m tools.transpile_65c816 --asm <PATH>
+.venv/bin/python -m tools.transpile_65c816 --asm <PATH>
 ```
 Expected output: three lines like `found ... wrote source/game/generated/smrpg_generated.c ... wrote source/game/generated/smrpg_generated.h`.
 
@@ -1133,7 +1129,7 @@ If it errors with "no label found", try the next .asm file. If every file errors
 
 Run:
 ```bash
-cd /home/nekomian/ClaudeProjects/SuperMarioRPG && .venv/bin/python -m tools.extract_rom
+.venv/bin/python -m tools.extract_rom
 ```
 Expected: `ROM user/smrpg.sfc validated; SHA-256 OK` and a `wrote romfs/snes_header.bin (21 bytes)` line.
 
@@ -1142,7 +1138,7 @@ Expected: `ROM user/smrpg.sfc validated; SHA-256 OK` and a `wrote romfs/snes_hea
 A real syntax check needs `cpu/cpu816.h`, which is created in Task 12. For now, just verify the generated file starts as expected:
 
 ```bash
-head -3 /home/nekomian/ClaudeProjects/SuperMarioRPG/source/game/generated/smrpg_generated.c
+head -3 source/game/generated/smrpg_generated.c
 ```
 Expected: file starts with `/* Auto-generated by tools/transpile_65c816.py. DO NOT EDIT. */` and the next line is `#include "smrpg_generated.h"`.
 
@@ -1163,7 +1159,7 @@ Expected: working tree clean (or only changes from un-applied earlier steps).
 
 - [ ] **Step 1: Write the header**
 
-Use the Write tool to create `/home/nekomian/ClaudeProjects/SuperMarioRPG/include/cpu/cpu816.h`:
+Create `include/cpu/cpu816.h`:
 
 ```c
 /* 65c816 CPU state shared by the runtime and transpiled game code.
@@ -1205,8 +1201,7 @@ static inline void cpu816_reset(cpu816_t *cpu) {
 
 Run:
 ```bash
-cd /home/nekomian/ClaudeProjects/SuperMarioRPG && \
-  gcc -fsyntax-only -Iinclude -Isource/game/generated \
+gcc -fsyntax-only -Iinclude -Isource/game/generated \
     source/game/generated/smrpg_generated.c
 ```
 Expected: no output (success).
@@ -1229,7 +1224,7 @@ git commit -m "feat(cpu): add cpu816_t struct shared by runtime and generated co
 
 - [ ] **Step 1: Write the header**
 
-Use the Write tool to create `/home/nekomian/ClaudeProjects/SuperMarioRPG/source/bottomscreen/party_panel.h`:
+Create `source/bottomscreen/party_panel.h`:
 
 ```c
 /* M0 static party panel rendered on the 3DS bottom screen.
@@ -1258,7 +1253,7 @@ void party_panel_draw(C3D_RenderTarget *target);
 
 - [ ] **Step 2: Write the implementation**
 
-Use the Write tool to create `/home/nekomian/ClaudeProjects/SuperMarioRPG/source/bottomscreen/party_panel.c`:
+Create `source/bottomscreen/party_panel.c`:
 
 ```c
 #include "party_panel.h"
@@ -1332,7 +1327,7 @@ git commit -m "feat(bottomscreen): static M0 party-panel mockup using citro2d"
 
 - [ ] **Step 1: Write main.c**
 
-Use the Write tool to create `/home/nekomian/ClaudeProjects/SuperMarioRPG/source/main.c`:
+Create `source/main.c`:
 
 ```c
 /* SMRPG -> 3DS native port -- M0 splash entry point.
@@ -1427,7 +1422,7 @@ int main(int argc, char **argv) {
 
 - [ ] **Step 2: Modify the transpiler to also emit the stable alias**
 
-Use the Edit tool on `/home/nekomian/ClaudeProjects/SuperMarioRPG/tools/transpile_65c816.py`. Replace:
+Edit `tools/transpile_65c816.py`. Replace:
 
 ```python
     c_text = (
@@ -1499,7 +1494,7 @@ with:
 
 - [ ] **Step 3: Update the transpiler emission test to require the alias**
 
-Use the Edit tool to add this assertion inside `test_emit_stub_writes_header_and_source` in `/home/nekomian/ClaudeProjects/SuperMarioRPG/tools/tests/test_transpile_65c816.py`. Find the line:
+Add this assertion inside `test_emit_stub_writes_header_and_source` in `tools/tests/test_transpile_65c816.py`. Find the line:
 
 ```python
     assert "(void)cpu;" in c_text
@@ -1516,7 +1511,7 @@ and insert immediately after it:
 
 Run:
 ```bash
-cd /home/nekomian/ClaudeProjects/SuperMarioRPG && .venv/bin/pytest tools/tests/test_transpile_65c816.py -v
+.venv/bin/pytest tools/tests/test_transpile_65c816.py -v
 ```
 Expected: all six tests pass.
 
@@ -1524,8 +1519,7 @@ Expected: all six tests pass.
 
 Use the same `.asm` path chosen in Task 11 Step 1:
 ```bash
-cd /home/nekomian/ClaudeProjects/SuperMarioRPG && \
-  .venv/bin/python -m tools.transpile_65c816 --asm <PATH>
+.venv/bin/python -m tools.transpile_65c816 --asm <PATH>
 ```
 
 - [ ] **Step 6: Commit (the main.c + transpiler-alias changes go together)**
@@ -1547,7 +1541,7 @@ This Makefile is derived from the standard devkitPro 3DS application template, w
 
 - [ ] **Step 1: Write the Makefile**
 
-Use the Write tool to create `/home/nekomian/ClaudeProjects/SuperMarioRPG/Makefile`:
+Create `Makefile`:
 
 ```makefile
 #---------------------------------------------------------------------------------
@@ -1677,7 +1671,7 @@ endif
 
 Run:
 ```bash
-cd /home/nekomian/ClaudeProjects/SuperMarioRPG && make -n assets 2>&1 | head -5
+make -n assets 2>&1 | head -5
 ```
 Expected: prints the `python -m tools.extract_rom` command without running it. No make syntax errors.
 
@@ -1710,7 +1704,7 @@ Expected: both env vars set; gcc version printed. If not, source your shell rc o
 
 Run:
 ```bash
-cd /home/nekomian/ClaudeProjects/SuperMarioRPG && make
+make
 ```
 Expected end of output: a line like `built ... arm-none-eabi-strip ... SuperMarioRPG.3dsx` and a return code of 0.
 
@@ -1723,26 +1717,18 @@ If the build fails, common causes:
 
 Run:
 ```bash
-ls -la /home/nekomian/ClaudeProjects/SuperMarioRPG/SuperMarioRPG.3dsx \
-       /home/nekomian/ClaudeProjects/SuperMarioRPG/SuperMarioRPG.smdh \
-       /home/nekomian/ClaudeProjects/SuperMarioRPG/SuperMarioRPG.elf
+ls -la SuperMarioRPG.3dsx \
+       SuperMarioRPG.smdh \
+       SuperMarioRPG.elf
 ```
 Expected: all three exist. `.3dsx` is typically 200–600 KB at this stage.
 
-- [ ] **Step 4: Manual smoke test (user-driven)**
+- [ ] **Step 4: Manual smoke test**
 
-The build cannot be automatically verified end-to-end without a 3DS or emulator. Tell the user:
+Verify the build in an emulator or on console:
 
-> Build succeeded. To smoke-test the splash:
->
-> **Option A — Azahar emulator on this machine** (already installed at `~/.local/share/azahar-emu`):
-> launch Azahar and open `/home/nekomian/ClaudeProjects/SuperMarioRPG/SuperMarioRPG.3dsx`. You should see the SMRPG M0 splash on the top screen and the static party panel on the bottom screen. Press Start to exit.
->
-> **Option B — real New 3DS XL:** copy `SuperMarioRPG.3dsx` to `sd:/3ds/` and launch via the Homebrew Launcher.
-
-This is a user-verified step. Do not mark Task 16 complete until the user confirms the splash renders.
-
-- [ ] **Step 5: No commit yet — wait for smoke-test confirmation**
+- **Option A — Azahar emulator:** launch Azahar and open `SuperMarioRPG.3dsx`. You should see the SMRPG M0 splash on the top screen and the static party panel on the bottom screen. Press Start to exit.
+- **Option B — New 3DS XL:** copy `SuperMarioRPG.3dsx` to `sd:/3ds/` and launch via the Homebrew Launcher.
 
 ---
 
@@ -1759,7 +1745,7 @@ Expected: nothing to commit; working tree clean. (All committed; build artefacts
 
 Run:
 ```bash
-cd /home/nekomian/ClaudeProjects/SuperMarioRPG && .venv/bin/pytest tools/tests/ -v
+.venv/bin/pytest tools/tests/ -v
 ```
 Expected: 12 tests pass (4 SHA + 2 header extract + 4 parse + 2 emit).
 
@@ -1767,8 +1753,7 @@ Expected: 12 tests pass (4 SHA + 2 header extract + 4 parse + 2 emit).
 
 Run:
 ```bash
-cd /home/nekomian/ClaudeProjects/SuperMarioRPG && \
-  git tag -a m0 -m "M0 Foundation: build pipeline live, splash boots"
+git tag -a m0 -m "M0 Foundation: build pipeline live, splash boots"
 ```
 Expected: tag created (no output on success).
 
@@ -1776,26 +1761,7 @@ Expected: tag created (no output on success).
 
 Run:
 ```bash
-cd /home/nekomian/ClaudeProjects/SuperMarioRPG && \
-  git log --oneline && echo "---" && git tag
+git log --oneline && echo "---" && git tag
 ```
 Expected: 13–14 commits + the `m0` tag.
 
----
-
-## Self-review summary (filled in during plan authoring)
-
-**Spec coverage:**
-- Repo scaffolded + Makefile + .3dsx splash → Tasks 1, 14, 15, 16
-- extract_rom.py SHA-256 validation + asset dump → Tasks 7, 8
-- transpile_65c816.py skeleton parses + emits one C function → Tasks 9, 10
-- Bottom-screen static party panel → Task 13
-- Yoshifanatic1 disassembly as submodule → Task 2
-- BUILDING.md for contributors → Task 5
-- Design doc already present from brainstorming, referenced from README → Task 5
-
-**Placeholder scan:** no TODO/TBD/handwave entries. Where M0 deliberately stops short of M1 functionality (transpiler emits one stub, extractor pulls one asset), this is called out explicitly as scope, not omission.
-
-**Type consistency:** `cpu816_t` defined once in `include/cpu/cpu816.h` (Task 12), used by the generated stub (Tasks 10, 14) and by `main.c` (Task 14). Function name conventions: generated functions are `smrpg_<LABEL_NAME>`; the stable entry point is `smrpg_first_generated_function` (Task 14 Step 2 modifies the transpiler to emit this alias, and Task 14 Step 3 updates the test to require it).
-
-**Scope:** M0 only. No drift into M1 (no real instruction translation, no real asset pipeline beyond one header slice, no PPU/APU/SA-1 work).

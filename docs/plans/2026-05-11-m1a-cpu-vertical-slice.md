@@ -1,6 +1,5 @@
 # M1a CPU Vertical Slice Implementation Plan
 
-> **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:executing-plans (or subagent-driven-development) to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax.
 
 **Goal:** Build the smallest end-to-end proof of the M1 design: a pure-Python reference 65c816 interpreter, a transpiler that emits C for the same instruction subset, and a diff harness that compiles the transpiled C with host gcc and verifies bit-for-bit equivalence against the reference on real disassembly routines.
 
@@ -40,11 +39,11 @@ Decomposition rationale: the reference interpreter is the source of truth for se
 
 - [ ] **Step 1: Empty package marker**
 
-Write zero-byte file: `/home/nekomian/ClaudeProjects/SuperMarioRPG/tools/refsim/__init__.py`.
+Write zero-byte file: `tools/refsim/__init__.py`.
 
 - [ ] **Step 2: Write the failing test**
 
-`/home/nekomian/ClaudeProjects/SuperMarioRPG/tools/tests/test_refsim_cpu.py`:
+`tools/tests/test_refsim_cpu.py`:
 
 ```python
 """Tests for tools/refsim/cpu.py."""
@@ -95,13 +94,13 @@ def test_cpu_set_zn_from_value_sets_negative_for_high_bit() -> None:
 - [ ] **Step 3: Run, confirm fail**
 
 ```bash
-cd /home/nekomian/ClaudeProjects/SuperMarioRPG && .venv/bin/pytest tools/tests/test_refsim_cpu.py -v
+.venv/bin/pytest tools/tests/test_refsim_cpu.py -v
 ```
 Expected: `ModuleNotFoundError: No module named 'tools.refsim.cpu'`.
 
 - [ ] **Step 4: Implement `CpuState`**
 
-`/home/nekomian/ClaudeProjects/SuperMarioRPG/tools/refsim/cpu.py`:
+`tools/refsim/cpu.py`:
 
 ```python
 """65c816 CPU state for the reference interpreter.
@@ -174,7 +173,7 @@ class CpuState:
 - [ ] **Step 5: Confirm green**
 
 ```bash
-cd /home/nekomian/ClaudeProjects/SuperMarioRPG && .venv/bin/pytest tools/tests/test_refsim_cpu.py -v
+.venv/bin/pytest tools/tests/test_refsim_cpu.py -v
 ```
 Expected: 4 pass.
 
@@ -195,7 +194,7 @@ git commit -m "feat(refsim): add CpuState mirroring cpu816_t with flag helpers"
 
 - [ ] **Step 1: Append failing tests**
 
-Append to `/home/nekomian/ClaudeProjects/SuperMarioRPG/tools/tests/test_refsim_cpu.py`:
+Append to `tools/tests/test_refsim_cpu.py`:
 
 ```python
 
@@ -232,13 +231,13 @@ def test_memory_load_bytes_at_address() -> None:
 - [ ] **Step 2: Run, confirm fail**
 
 ```bash
-cd /home/nekomian/ClaudeProjects/SuperMarioRPG && .venv/bin/pytest tools/tests/test_refsim_cpu.py -v
+.venv/bin/pytest tools/tests/test_refsim_cpu.py -v
 ```
 Expected: 4 new tests fail with import error.
 
 - [ ] **Step 3: Implement `Memory`**
 
-`/home/nekomian/ClaudeProjects/SuperMarioRPG/tools/refsim/memory.py`:
+`tools/refsim/memory.py`:
 
 ```python
 """Flat 24-bit address-space memory bus for the reference interpreter.
@@ -276,7 +275,7 @@ class Memory:
 - [ ] **Step 4: Confirm green + commit**
 
 ```bash
-cd /home/nekomian/ClaudeProjects/SuperMarioRPG && .venv/bin/pytest tools/tests/test_refsim_cpu.py -v
+.venv/bin/pytest tools/tests/test_refsim_cpu.py -v
 git add tools/refsim/memory.py tools/tests/test_refsim_cpu.py
 git commit -m "feat(refsim): add flat 24-bit Memory bus for vertical slice"
 ```
@@ -294,7 +293,7 @@ We do not parse from raw 65c816 bytes — we consume the disassembly's *asm text
 
 - [ ] **Step 1: Write the failing test**
 
-`/home/nekomian/ClaudeProjects/SuperMarioRPG/tools/tests/test_decoder.py`:
+`tools/tests/test_decoder.py`:
 
 ```python
 """Tests for tools/refsim/decoder.py."""
@@ -366,13 +365,13 @@ def _decode_text(text: str):
 - [ ] **Step 2: Run, confirm fail**
 
 ```bash
-cd /home/nekomian/ClaudeProjects/SuperMarioRPG && .venv/bin/pytest tools/tests/test_decoder.py -v
+.venv/bin/pytest tools/tests/test_decoder.py -v
 ```
 Expected: import errors.
 
 - [ ] **Step 3: Implement the decoder**
 
-`/home/nekomian/ClaudeProjects/SuperMarioRPG/tools/refsim/decoder.py`:
+`tools/refsim/decoder.py`:
 
 ```python
 """Decode disassembly .asm text into typed Instruction records.
@@ -499,7 +498,7 @@ def _parse_insn(line: str) -> Instruction | None:
 - [ ] **Step 4: Confirm green + commit**
 
 ```bash
-cd /home/nekomian/ClaudeProjects/SuperMarioRPG && .venv/bin/pytest tools/tests/test_decoder.py -v
+.venv/bin/pytest tools/tests/test_decoder.py -v
 git add tools/refsim/decoder.py tools/tests/test_decoder.py
 git commit -m "feat(refsim): asm-text decoder for the M1a opcode subset"
 ```
@@ -515,7 +514,7 @@ Expected: 5 pass.
 
 - [ ] **Step 1: Append execution tests**
 
-Append to `/home/nekomian/ClaudeProjects/SuperMarioRPG/tools/tests/test_refsim_cpu.py`:
+Append to `tools/tests/test_refsim_cpu.py`:
 
 ```python
 
@@ -659,7 +658,7 @@ Expected: `ImportError: cannot import name 'run' from 'tools.refsim.cpu'`.
 
 - [ ] **Step 3: Implement `execute` and `run`**
 
-Append to `/home/nekomian/ClaudeProjects/SuperMarioRPG/tools/refsim/cpu.py`:
+Append to `tools/refsim/cpu.py`:
 
 ```python
 
@@ -755,7 +754,7 @@ def run(cpu: "CpuState", mem: Memory, insns: list[Instruction],
 - [ ] **Step 4: Confirm green + commit**
 
 ```bash
-cd /home/nekomian/ClaudeProjects/SuperMarioRPG && .venv/bin/pytest tools/tests/test_refsim_cpu.py -v
+.venv/bin/pytest tools/tests/test_refsim_cpu.py -v
 git add tools/refsim/cpu.py tools/tests/test_refsim_cpu.py
 git commit -m "feat(refsim): execute the M1a opcode subset against a flat memory bus"
 ```
@@ -773,7 +772,7 @@ We extend the transpiler to emit **one C function per label**, with a body that 
 
 - [ ] **Step 1: Append failing test**
 
-Append to `/home/nekomian/ClaudeProjects/SuperMarioRPG/tools/tests/test_transpile_65c816.py`:
+Append to `tools/tests/test_transpile_65c816.py`:
 
 ```python
 
@@ -831,7 +830,7 @@ Expected: `ImportError: cannot import name 'emit_routine'`.
 
 - [ ] **Step 3: Implement `emit_routine`**
 
-Append to `/home/nekomian/ClaudeProjects/SuperMarioRPG/tools/transpile_65c816.py`:
+Append to `tools/transpile_65c816.py`:
 
 ```python
 
@@ -977,7 +976,7 @@ def emit_routine(asm_path: Path, label: str, out_dir: Path) -> tuple[Path, Path]
 - [ ] **Step 4: Confirm green + commit**
 
 ```bash
-cd /home/nekomian/ClaudeProjects/SuperMarioRPG && .venv/bin/pytest tools/tests/test_transpile_65c816.py -v
+.venv/bin/pytest tools/tests/test_transpile_65c816.py -v
 git add tools/transpile_65c816.py tools/tests/test_transpile_65c816.py
 git commit -m "feat(tools): transpiler emits C for the M1a opcode subset, branches via goto"
 ```
@@ -994,7 +993,7 @@ Expected: all transpiler tests pass.
 
 - [ ] **Step 1: Write the harness C files**
 
-`/home/nekomian/ClaudeProjects/SuperMarioRPG/tools/diff_harness/runtime.h`:
+`tools/diff_harness/runtime.h`:
 
 ```c
 /* Host-side mini-runtime for the M1a diff harness. The transpiler-generated
@@ -1010,7 +1009,7 @@ Expected: all transpiler tests pass.
 #endif
 ```
 
-`/home/nekomian/ClaudeProjects/SuperMarioRPG/tools/diff_harness/runner.c`:
+`tools/diff_harness/runner.c`:
 
 ```c
 /* M1a diff-harness runner. Reads an initial CPU+memory state from stdin
@@ -1087,7 +1086,7 @@ int main(void) {
 
 - [ ] **Step 2: Write the diff test**
 
-`/home/nekomian/ClaudeProjects/SuperMarioRPG/tools/tests/test_diff_transpile_vs_ref.py`:
+`tools/tests/test_diff_transpile_vs_ref.py`:
 
 ```python
 """End-to-end diff test: transpiled C vs Python reference interpreter.
@@ -1272,7 +1271,7 @@ def test_diff_transpiled_matches_reference(tmp_path: Path,
 - [ ] **Step 3: Run the diff test**
 
 ```bash
-cd /home/nekomian/ClaudeProjects/SuperMarioRPG && .venv/bin/pytest tools/tests/test_diff_transpile_vs_ref.py -v
+.venv/bin/pytest tools/tests/test_diff_transpile_vs_ref.py -v
 ```
 Expected: 3 parametrised cases pass. If gcc complains, the failure output prints the generated C so the engineer can diagnose.
 
@@ -1296,7 +1295,6 @@ Pick a small real 65c816 routine from `Routine_Macros_SMRPG.asm` that uses only 
 
 Run:
 ```bash
-cd /home/nekomian/ClaudeProjects/SuperMarioRPG
 awk '/^CODE_[A-F0-9]+:/{label=$0; lines=0; next}
      /^[A-Z]/{lines++; if(lines>6){next}}
      END{print label}' third_party/disassembly/SMRPG/Routine_Macros_SMRPG.asm | head -5
@@ -1331,7 +1329,7 @@ Use the actual label name from the chosen routine and adjust accordingly.
 - [ ] **Step 3: Run, commit**
 
 ```bash
-cd /home/nekomian/ClaudeProjects/SuperMarioRPG && .venv/bin/pytest tools/tests/ -v
+.venv/bin/pytest tools/tests/ -v
 git add tools/tests/test_diff_transpile_vs_ref.py
 git commit -m "test(diff): cover one real disassembly-shaped routine"
 ```
@@ -1343,7 +1341,7 @@ git commit -m "test(diff): cover one real disassembly-shaped routine"
 - [ ] **Step 1: Run the full Python test suite**
 
 ```bash
-cd /home/nekomian/ClaudeProjects/SuperMarioRPG && .venv/bin/pytest tools/tests/ -v
+.venv/bin/pytest tools/tests/ -v
 ```
 Expected: all tests pass. The count grows from M0's 12 to ~25+.
 
@@ -1361,21 +1359,3 @@ git tag -a m1a -m "M1a vertical slice: ref interpreter + transpiler + diff harne
 git tag
 ```
 
----
-
-## Self-review summary
-
-**Spec coverage (against design doc Section 5):**
-- ✔ Reference 65c816 interpreter (subset) — Tasks 1, 2, 4
-- ✔ Transpiler emits C for the same subset — Task 5
-- ✔ Memory bus (subset model: flat, no banking) — Task 2
-- ✔ Diff harness (compile + execute + compare) — Task 6
-- ✔ M0 backwards compatibility (smrpg_first_generated_function alias preserved) — Task 5
-- Partial: M/X width tracking (M1a treats M as always set; full tracking is M1)
-- Partial: lazy flag emission (M1a is eager; lazy is M1)
-
-**Placeholder scan:** none — every step has concrete code, exact commands, and an explicit expected outcome.
-
-**Type consistency:** `cpu816_t` (C side) and `CpuState` (Python side) keep the same field set with matching semantics. The transpiler's emitted C uses `cpu->p & 0x02` for the Z flag, matching the bit position the Python `CpuState.set_zn` writes. The function signature `(cpu816_t *cpu, uint8_t *mem)` is consistent across the transpiler, the diff harness, and the test invocation.
-
-**Scope:** M1a only. No M/X tracking, no lazy flags, no stack ops, no SA-1, no PPU. Each of these is its own future sub-plan within M1.

@@ -26,10 +26,9 @@ __pycache__/
 source/game/generated/*
 !source/game/generated/.gitkeep
 
-# Editor / agent / debug noise
+# Editor / debug noise
 .vscode/
 .idea/
-.claude/
 *.swp
 .DS_Store
 frame_*.ppm
