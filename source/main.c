@@ -39,8 +39,12 @@
 #include "platform/video.h"
 
 /* The core is an interpreter with shallow call depth; 256 KB is plenty
- * (matches StackSize in cia/StarRoad.rsf). */
+ * (matches StackSize in cia/StarRoad.rsf). Cap the linear heap at 8 MB
+ * (~4.5 MB used by GPU command buffer, VBOs, tile atlas, and audio/video
+ * buffers) so C3D_FrameEnd(0)'s linear-heap data-cache flush doesn't sweep
+ * 30 MB of unused FCRAM every frame on an Old 3DS. */
 unsigned int __stacksize__ = 256 * 1024;
+u32 __ctru_linear_heap_size = 8 * 1024 * 1024;
 
 /* Widescreen: 32 extra SNES pixels per side, 320x224 shown at 400x240 with
  * the same pixel shape as the 4:3 mode. */
@@ -199,7 +203,10 @@ int main(int argc, char **argv) {
     if (R_FAILED(rfs)) dbg_log("[main] romfsInit failed 0x%08lx", (unsigned long)rfs);
     migrate_old_dir();
 
-    C3D_Init(C3D_DEFAULT_CMDBUF_SIZE);
+    /* 1 MB GPU command buffer: busy Mode 1 + 128-sprite + UI frames emit
+     * several dozen batches, and citro3d answers a 256 KB overflow with
+     * svcBreak. */
+    C3D_Init(C3D_DEFAULT_CMDBUF_SIZE * 4);
     C2D_Init(C2D_DEFAULT_MAX_OBJECTS * 2);   /* the bottom-screen frames are many small rects */
     C2D_Prepare();
     C3D_RenderTarget *top    = C2D_CreateScreenTarget(GFX_TOP, GFX_LEFT);
@@ -439,26 +446,10 @@ int main(int argc, char **argv) {
         if (!gpu_enabled && rmode == RENDER_INLINE && g_settings.frameskip == FRAMESKIP_AUTO && !ff)
             inline_skip = auto_skip_inline(inline_skip, busy_ms);
 
-        /* Pacing: wait for vsync when on time; when late, start drawing
-         * right away instead of losing a whole extra LCD frame. */
-        u64 now = svcGetSystemTick();
-        bool late = now > next_due + FRAME_TICKS / 8;
-        next_due += FRAME_TICKS;
-        if (now > next_due + 2 * FRAME_TICKS) next_due = now;   /* far behind: re-sync */
-        C3D_FrameBegin(late ? 0 : C3D_FRAME_SYNCDRAW);
-
-        if (snes && use_gpu_frame) {
-            int gw = 256, gl = 224;
-            if (gpu_ppu_render(snes, &gpu_frame, &gw, &gl)) {
-                video_use_tex(gpu_ppu_tex(), gw, gl);
-                have_video_pic = true;
-                if (!st.gpu_active) {
-                    st.gpu_active = true;
-                    bottom_dirty = 2;
-                }
-                frames_in_sec++;
-            }
-        } else if (snes && !skipped_gpu_frame) {
+        /* Software-fallback texture upload runs outside C3D_FrameBegin so
+         * C3D_SyncDisplayTransfer executes synchronously instead of splitting
+         * an un-flushed P3D command list mid-frame. */
+        if (snes && !use_gpu_frame && !skipped_gpu_frame) {
             uint32_t seq = 0;
             int lines = 224, width = 256;
             const uint16_t *pic = render_latest(&width, &lines, &seq);
@@ -473,21 +464,49 @@ int main(int argc, char **argv) {
                 bottom_dirty = 2;
             }
         }
-        video_draw(top, have_video_pic);
-        if (!snes) ui_draw_top_notice(top, err);
+
         if (touch_boost) bottom_dirty = 2;
         if (ui_anim_until) {
             if (osGetTime() <= ui_anim_until) bottom_dirty = 2;
             else { ui_anim_until = 0; bottom_dirty = 2; }
         }
-        if (!slow_bottom) {
-            ui_draw(bottom, &gs, &st);
-        } else if (bottom_dirty > 0 && (touch_boost || (loop & 3) == 0)) {
-            ui_draw(bottom, &gs, &st);
-            bottom_dirty--;
+        bool draw_bottom = !slow_bottom || (bottom_dirty > 0 && (touch_boost || (loop & 3) == 0));
+
+        /* Pacing: wait for vsync when on time; when late, start drawing
+         * right away instead of losing a whole extra LCD frame. */
+        u64 now = svcGetSystemTick();
+        bool late = now > next_due + FRAME_TICKS / 8;
+        next_due += FRAME_TICKS;
+        if (now > next_due + 2 * FRAME_TICKS) next_due = now;   /* far behind: re-sync */
+        if (C3D_FrameBegin(late ? 0 : C3D_FRAME_SYNCDRAW)) {
+            /* Queue all GX_MemoryFill target clears at the head of the GX
+             * queue before any P3D command is buffered, avoiding mid-frame
+             * C3D_FrameSplit calls across offscreen and screen targets. */
+            if (snes && use_gpu_frame) gpu_ppu_clear_target();
+            video_clear_targets(top, have_video_pic || (snes && use_gpu_frame));
+            if (draw_bottom) ui_clear_target(bottom);
+
+            if (snes && use_gpu_frame) {
+                int gw = 256, gl = 224;
+                if (gpu_ppu_render(snes, &gpu_frame, &gw, &gl)) {
+                    video_use_tex(gpu_ppu_tex(), gw, gl);
+                    have_video_pic = true;
+                    if (!st.gpu_active) {
+                        st.gpu_active = true;
+                        bottom_dirty = 2;
+                    }
+                    frames_in_sec++;
+                }
+            }
+            video_draw(top, have_video_pic);
+            if (!snes) ui_draw_top_notice(top, err);
+            if (draw_bottom) {
+                ui_draw(bottom, &gs, &st);
+                if (slow_bottom) bottom_dirty--;
+            }
+            C3D_FrameEnd(0);
         }
         if (touch_boost) touch_boost--;
-        C3D_FrameEnd(0);
         loop++;
 
         now = svcGetSystemTick();

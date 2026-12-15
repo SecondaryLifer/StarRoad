@@ -71,11 +71,12 @@ Full instructions: [the player readme](docs/TESTING.md).
 
 ## Status
 
-Star Road plays from the intro through the field, menus and battles. Release 0.2.0
-moves normal drawing onto the 3DS GPU, includes the translated SA-1 code in the
-ROM-free download, and shrinks the core for the original 3DS's small CPU cache after
-the first real-hardware reports on 0.1.0. Real-console testing is still young, so bug
-reports (especially from Old 3DS and 2DS) remain very welcome.
+Star Road plays from the intro through the field, menus and battles. Release 0.2.1
+fixes a real-hardware Old 3DS boot/intro freeze and blue screen from 0.2.0 while
+keeping normal drawing on the 3DS GPU, translated SA-1 code in the ROM-free download,
+and CPU/audio interpreters sized for the original 3DS's small cache. Real-console
+testing is still young, so bug reports (especially from Old 3DS and 2DS) remain very
+welcome.
 
 ## Layout
 

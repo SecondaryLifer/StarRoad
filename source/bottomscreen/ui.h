@@ -52,6 +52,9 @@ void ui_draw_top_notice(C3D_RenderTarget *top, const char *error);
 /* A short message shown at the bottom of the page for a couple of seconds. */
 void ui_notify(const char *msg);
 
+/* Queue GX clear for `bottom` at the start of a frame before any P3D draws. */
+void ui_clear_target(C3D_RenderTarget *bottom);
+
 void ui_draw(C3D_RenderTarget *bottom, const game_state_t *gs, const ui_stats_t *st);
 
 #endif

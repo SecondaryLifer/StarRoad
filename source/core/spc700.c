@@ -6,6 +6,13 @@
  * perform on their destination, which matter for the read-clear timer
  * counters at $FD-$FF).
  */
+#if defined(__3DS__) || defined(_3DS)
+/* Keep spc700_step() compact (~9 KB instead of 40.6 KB at -O3) so it fits
+ * inside the Old 3DS ARM11's 16 KB L1 instruction cache without evicting
+ * the 65c816 interpreter loop during S-CPU <-> SPC700 port transfers. */
+#pragma GCC optimize("Os")
+#endif
+
 #include <string.h>
 
 #include "apu.h"

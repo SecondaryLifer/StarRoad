@@ -40,6 +40,10 @@ typedef enum {
 video_scale_t video_scale(void);
 const char *video_scale_name(video_scale_t m);
 
+/* Queue GX clears for `top` (and `s_big_target` in scaled modes) at the start
+ * of a frame before any P3D commands are emitted. */
+void video_clear_targets(C3D_RenderTarget *top, bool have_frame);
+
 void video_draw(C3D_RenderTarget *top, bool have_frame);
 
 #endif

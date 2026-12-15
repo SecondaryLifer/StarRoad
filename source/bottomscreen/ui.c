@@ -770,6 +770,11 @@ ui_action_t ui_tap(int x, int y) {
     return none;
 }
 
+void ui_clear_target(C3D_RenderTarget *bottom) {
+    /* C2D_Color32 packs ABGR; C3D_RenderTargetClear expects RGBA8. */
+    C3D_RenderTargetClear(bottom, C3D_CLEAR_ALL, __builtin_bswap32(COL_BG), 0);
+}
+
 void ui_draw(C3D_RenderTarget *bottom, const game_state_t *gs, const ui_stats_t *st) {
     char s[32];
     s_gs_valid = gs->valid;
@@ -778,7 +783,6 @@ void ui_draw(C3D_RenderTarget *bottom, const game_state_t *gs, const ui_stats_t 
     s_new3ds = st->new3ds;
     s_has_error = st->error != NULL;
 
-    C2D_TargetClear(bottom, COL_BG);
     C2D_SceneBegin(bottom);
     if (st->error) {
         draw_notice_screen((float)SCR_W, s_sysbuf, st->error);

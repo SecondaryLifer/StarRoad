@@ -112,10 +112,21 @@ const char *video_scale_name(video_scale_t m) {
     }
 }
 
+void video_clear_targets(C3D_RenderTarget *top, bool have_frame) {
+    /* RGBA8 opaque black on `top`; 16-bit RGB565 black (0, NOT 0x000000FF!)
+     * on `s_big_target` when a scaled mode will draw through it. Queued at
+     * the start of the frame before any P3D commands so citro3d never splits
+     * an active P3D command list mid-frame. */
+    C3D_RenderTargetClear(top, C3D_CLEAR_ALL, 0x000000FFu, 0);
+    C3D_Tex *src_tex = s_cur_tex ? s_cur_tex : &s_tex;
+    if (((!s_tex_ok && src_tex == &s_tex) || !have_frame)) return;
+    if (video_scale() != VIDEO_SCALE_1_1 && s_big_target)
+        C3D_RenderTargetClear(s_big_target, C3D_CLEAR_COLOR, 0, 0);
+}
+
 void video_draw(C3D_RenderTarget *top, bool have_frame) {
     C3D_Tex *src_tex = s_cur_tex ? s_cur_tex : &s_tex;
     if ((!s_tex_ok && src_tex == &s_tex) || !have_frame) {
-        C2D_TargetClear(top, C2D_Color32(0, 0, 0, 0xFF));
         C2D_SceneBegin(top);
         return;
     }
@@ -129,7 +140,6 @@ void video_draw(C3D_RenderTarget *top, bool have_frame) {
 
     video_scale_t scale = video_scale();
     if (scale == VIDEO_SCALE_1_1 || !s_big_target) {
-        C2D_TargetClear(top, C2D_Color32(0, 0, 0, 0xFF));
         C2D_SceneBegin(top);
         float x = (float)((SCREEN_TOP_W - s_width) / 2);      /* 72, or 40 wide */
         float y = (float)((SCREEN_TOP_H - s_lines) / 2);      /* 8 for 224, 0 for 239 */
@@ -138,7 +148,6 @@ void video_draw(C3D_RenderTarget *top, bool have_frame) {
     }
 
     /* Pass 1: 2x nearest into s_big. */
-    C2D_TargetClear(s_big_target, C2D_Color32(0, 0, 0, 0xFF));
     C2D_SceneBegin(s_big_target);
     C2D_DrawImageAt(img, 0.0f, 0.0f, 0.5f, NULL, 2.0f, 2.0f);
 
@@ -162,7 +171,6 @@ void video_draw(C3D_RenderTarget *top, bool have_frame) {
         .depth = 0.5f,
         .angle = 0.0f,
     };
-    C2D_TargetClear(top, C2D_Color32(0, 0, 0, 0xFF));
     C2D_SceneBegin(top);
     C2D_DrawImage(big, &p, NULL);
 }

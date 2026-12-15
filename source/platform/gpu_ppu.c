@@ -33,17 +33,16 @@
 #define MAX_VERTS (MAX_QUADS * 4)
 
 typedef struct {
-    int16_t  x, y, z;       /* v0: GPU_SHORT x 3 -> (x, y, z, 1.0) */
-    int16_t  u, v;          /* v1: GPU_SHORT x 2 -> (u, v, 0.0, 1.0) */
-    uint8_t  r, g, b, a;    /* v2: GPU_UNSIGNED_BYTE x 4 */
-    uint16_t _pad;          /* pad stride to 16 bytes */
+    int16_t  x, y, z, w;    /* v0: GPU_SHORT x 4 (8 B, offset 0) */
+    int16_t  u, v;          /* v1: GPU_SHORT x 2 (4 B, offset 8) */
+    uint8_t  r, g, b, a;    /* v2: GPU_UNSIGNED_BYTE x 4 (4 B, offset 12) */
 } gpu_vtx_t;
 
 typedef char gpu_vtx_layout_check[
     (sizeof(gpu_vtx_t) == 16 &&
      offsetof(gpu_vtx_t, x) == 0 &&
-     offsetof(gpu_vtx_t, u) == 6 &&
-     offsetof(gpu_vtx_t, r) == 10) ? 1 : -1];
+     offsetof(gpu_vtx_t, u) == 8 &&
+     offsetof(gpu_vtx_t, r) == 12) ? 1 : -1];
 
 /* 5-instruction PICA200 vertex shader assembled with picasso:
  *   mul r0, pos_scale, in_pos
@@ -109,8 +108,9 @@ static bool              s_atlas_ok;
 static DVLB_s           *s_dvlb;
 static shaderProgram_s   s_prog;
 static C3D_AttrInfo      s_attr;
-static C3D_BufInfo       s_buf;
-static gpu_vtx_t        *s_vbo;
+static C3D_BufInfo       s_buf[2];
+static gpu_vtx_t        *s_vbo[2];
+static unsigned          s_vbo_cur;
 static uint16_t         *s_ibo;
 
 /* Tile cache state */
@@ -232,10 +232,10 @@ void gpu_ppu_note_dirty(uint64_t vram_dirty_blocks, uint16_t cgram_dirty_pals) {
 
 static void ht_remove(uint32_t key) {
     unsigned idx = key_hash(key) & HT_MASK;
-    while (s_ht_slot[idx] != 0xFFFFu) {
+    for (unsigned probe = 0; probe < HT_SIZE && s_ht_slot[idx] != 0xFFFFu; probe++) {
         if (s_ht_key[idx] == key) {
             unsigned hole = idx;
-            for (;;) {
+            for (unsigned step = 0; step < HT_SIZE; step++) {
                 idx = (idx + 1u) & HT_MASK;
                 if (s_ht_slot[idx] == 0xFFFFu) break;
                 unsigned nat = key_hash(s_ht_key[idx]) & HT_MASK;
@@ -303,7 +303,6 @@ static void decode_atlas_tile(unsigned slot, const uint16_t *vram16, unsigned ba
             blk32[my +  8] = (uint32_t)pal[(row >> 16) & 15u] | ((uint32_t)pal[(row >> 20) & 15u] << 16);
             blk32[my + 10] = (uint32_t)pal[(row >> 24) & 15u] | ((uint32_t)pal[(row >> 28) & 15u] << 16);
         }
-        GSPGPU_FlushDataCache(blk32, 128);
         s_slot_opaque[slot] = 1;
     } else {
         for (unsigned r = 0; r < 8; r++)
@@ -330,7 +329,6 @@ static void decode_atlas_tile(unsigned slot, const uint16_t *vram16, unsigned ba
             blk32[my +  8] = (uint32_t)pal[(row >> 16) & 3u] | ((uint32_t)pal[(row >> 20) & 3u] << 16);
             blk32[my + 10] = (uint32_t)pal[(row >> 24) & 3u] | ((uint32_t)pal[(row >> 28) & 3u] << 16);
         }
-        GSPGPU_FlushDataCache(blk32, 128);
         s_slot_opaque[slot] = 1;
     }
 }
@@ -344,7 +342,7 @@ static int get_cached_tile(const uint16_t *vram16, unsigned vram_word_addr, int 
                        (uint32_t)s_cgram_gen[(pal_base >> 4) & 15u];
 
     unsigned idx = key_hash(key) & HT_MASK;
-    while (s_ht_slot[idx] != 0xFFFFu) {
+    for (unsigned probe = 0; probe < HT_SIZE && s_ht_slot[idx] != 0xFFFFu; probe++) {
         if (s_ht_key[idx] == key) {
             unsigned slot = s_ht_slot[idx];
             if (s_slot_gen[slot] != cur_gen) {
@@ -374,7 +372,12 @@ static int get_cached_tile(const uint16_t *vram16, unsigned vram_word_addr, int 
     if (s_slot_key[slot] != 0) ht_remove(s_slot_key[slot]);
 
     unsigned ins = key_hash(key) & HT_MASK;
-    while (s_ht_slot[ins] != 0xFFFFu) ins = (ins + 1u) & HT_MASK;
+    unsigned probes = 0;
+    while (s_ht_slot[ins] != 0xFFFFu && probes < HT_SIZE) {
+        ins = (ins + 1u) & HT_MASK;
+        probes++;
+    }
+    if (probes >= HT_SIZE) return -1;
     s_ht_key[ins] = key;
     s_ht_slot[ins] = (uint16_t)slot;
 
@@ -392,7 +395,10 @@ static int get_cached_tile(const uint16_t *vram16, unsigned vram_word_addr, int 
 static void flush_batch(void) {
     int n = s_quad_pos - s_batch_q0;
     if (n <= 0) return;
-    GSPGPU_FlushDataCache(s_vbo + s_batch_q0 * 4, (u32)(n * 4 * (int)sizeof(gpu_vtx_t)));
+    if (__builtin_expect(C3D_GetCmdBufUsage() > 0.90f, 0)) {
+        s_batch_q0 = s_quad_pos;
+        return;
+    }
     C3D_DrawElements(GPU_TRIANGLES, n * 6, C3D_UNSIGNED_SHORT, s_ibo + s_batch_q0 * 6);
     s_batch_q0 = s_quad_pos;
 }
@@ -464,27 +470,27 @@ static void set_blend_mode(blend_mode_t mode) {
     }
 }
 
-static void set_band_scissor(int x0, int x1, int r0, int r1) {
+static bool set_band_scissor(int x0, int x1, int r0, int r1) {
     flush_batch();
     if (x0 < 0) x0 = 0;
     if (x1 > FB_W) x1 = FB_W;
     if (r0 < 0) r0 = 0;
     if (r1 > FB_H) r1 = FB_H;
-    if (x0 >= x1 || r0 >= r1) {
-        C3D_SetScissor(GPU_SCISSOR_NORMAL, 0, 0, 0, 0);
-        return;
-    }
+    if (x0 >= x1 || r0 >= r1)
+        return false;
     /* Offscreen 512x256 target: scene y in [r0, r1) maps to hardware
-     * viewport y in [FB_H - r1, FB_H - r0). */
+     * viewport y in [FB_H - r1, FB_H - r0). Never pass 0,0,0,0 to
+     * C3D_SetScissor (citro3d writes right-1 / bottom-1, underflowing 0). */
     C3D_SetScissor(GPU_SCISSOR_NORMAL,
                    (u32)x0, (u32)(FB_H - r1),
                    (u32)x1, (u32)(FB_H - r0));
+    return true;
 }
 
 static inline void emit_quad(int x0, int y0, int x1, int y1, int z,
                              int u0, int v0, int u1, int v1, uint32_t rgba) {
     if (__builtin_expect(s_quad_pos >= MAX_QUADS, 0)) return;
-    gpu_vtx_t *v = s_vbo + s_quad_pos * 4;
+    gpu_vtx_t *v = s_vbo[s_vbo_cur] + s_quad_pos * 4;
     s_quad_pos++;
 
     uint8_t r = (uint8_t)rgba;
@@ -492,21 +498,21 @@ static inline void emit_quad(int x0, int y0, int x1, int y1, int z,
     uint8_t b = (uint8_t)(rgba >> 16);
     uint8_t a = (uint8_t)(rgba >> 24);
 
-    v[0].x = (int16_t)x0; v[0].y = (int16_t)y0; v[0].z = (int16_t)z;
+    v[0].x = (int16_t)x0; v[0].y = (int16_t)y0; v[0].z = (int16_t)z; v[0].w = 1;
     v[0].u = (int16_t)u0; v[0].v = (int16_t)v0;
-    v[0].r = r; v[0].g = g; v[0].b = b; v[0].a = a; v[0]._pad = 0;
+    v[0].r = r; v[0].g = g; v[0].b = b; v[0].a = a;
 
-    v[1].x = (int16_t)x1; v[1].y = (int16_t)y0; v[1].z = (int16_t)z;
+    v[1].x = (int16_t)x1; v[1].y = (int16_t)y0; v[1].z = (int16_t)z; v[1].w = 1;
     v[1].u = (int16_t)u1; v[1].v = (int16_t)v0;
-    v[1].r = r; v[1].g = g; v[1].b = b; v[1].a = a; v[1]._pad = 0;
+    v[1].r = r; v[1].g = g; v[1].b = b; v[1].a = a;
 
-    v[2].x = (int16_t)x0; v[2].y = (int16_t)y1; v[2].z = (int16_t)z;
+    v[2].x = (int16_t)x0; v[2].y = (int16_t)y1; v[2].z = (int16_t)z; v[2].w = 1;
     v[2].u = (int16_t)u0; v[2].v = (int16_t)v1;
-    v[2].r = r; v[2].g = g; v[2].b = b; v[2].a = a; v[2]._pad = 0;
+    v[2].r = r; v[2].g = g; v[2].b = b; v[2].a = a;
 
-    v[3].x = (int16_t)x1; v[3].y = (int16_t)y1; v[3].z = (int16_t)z;
+    v[3].x = (int16_t)x1; v[3].y = (int16_t)y1; v[3].z = (int16_t)z; v[3].w = 1;
     v[3].u = (int16_t)u1; v[3].v = (int16_t)v1;
-    v[3].r = r; v[3].g = g; v[3].b = b; v[3].a = a; v[3]._pad = 0;
+    v[3].r = r; v[3].g = g; v[3].b = b; v[3].a = a;
 }
 
 static inline void emit_tile8(int x, int y, int z, int slot, int hflip, int vflip, uint32_t rgba) {
@@ -679,7 +685,10 @@ bool gpu_ppu_init(void) {
     build_static_tables();
     gpu_ppu_invalidate();
 
-    s_fb_tex_ok = C3D_TexInitVRAM(&s_fb_tex, FB_W, FB_H, GPU_RGB565);
+    /* 32-bit GPU_RGBA8 pairs natively with 32-bit GPU_RB_DEPTH24_STENCIL8 on
+     * real PICA200 hardware (matching C2D_CreateScreenTarget) and avoids
+     * 16-bit GX_MemoryFill clear-color truncation on forced-blank frames. */
+    s_fb_tex_ok = C3D_TexInitVRAM(&s_fb_tex, FB_W, FB_H, GPU_RGBA8);
     if (!s_fb_tex_ok) {
         dbg_log("[gpu_ppu] VRAM target tex alloc failed");
         return false;
@@ -705,13 +714,15 @@ bool gpu_ppu_init(void) {
     memset(s_atlas.data, 0, s_atlas.size);
     GSPGPU_FlushDataCache(s_atlas.data, s_atlas.size);
 
-    s_vbo = (gpu_vtx_t *)linearAlloc(MAX_VERTS * sizeof(gpu_vtx_t));
+    s_vbo[0] = (gpu_vtx_t *)linearAlloc(MAX_VERTS * sizeof(gpu_vtx_t));
+    s_vbo[1] = (gpu_vtx_t *)linearAlloc(MAX_VERTS * sizeof(gpu_vtx_t));
     s_ibo = (uint16_t *)linearAlloc(MAX_QUADS * 6 * sizeof(uint16_t));
-    if (!s_vbo || !s_ibo) {
+    if (!s_vbo[0] || !s_vbo[1] || !s_ibo) {
         dbg_log("[gpu_ppu] VBO/IBO alloc failed");
         gpu_ppu_fini();
         return false;
     }
+    s_vbo_cur = 0;
     for (int q = 0; q < MAX_QUADS; q++) {
         uint16_t b = (uint16_t)(q * 4);
         s_ibo[q * 6 + 0] = (uint16_t)(b + 0);
@@ -732,13 +743,17 @@ bool gpu_ppu_init(void) {
     shaderProgramInit(&s_prog);
     shaderProgramSetVsh(&s_prog, &s_dvlb->DVLE[0]);
 
+    /* Exact 8 + 4 + 4 = 16-byte vertex layout matching sizeof(gpu_vtx_t)
+     * with 4-byte aligned attributes and zero implicit padding bytes. */
     AttrInfo_Init(&s_attr);
-    AttrInfo_AddLoader(&s_attr, 0, GPU_SHORT, 3);
+    AttrInfo_AddLoader(&s_attr, 0, GPU_SHORT, 4);
     AttrInfo_AddLoader(&s_attr, 1, GPU_SHORT, 2);
     AttrInfo_AddLoader(&s_attr, 2, GPU_UNSIGNED_BYTE, 4);
 
-    BufInfo_Init(&s_buf);
-    BufInfo_Add(&s_buf, s_vbo, sizeof(gpu_vtx_t), 3, 0x210);
+    for (int i = 0; i < 2; i++) {
+        BufInfo_Init(&s_buf[i]);
+        BufInfo_Add(&s_buf[i], s_vbo[i], sizeof(gpu_vtx_t), 3, 0x210);
+    }
 
     s_ready = true;
     dbg_log("[gpu_ppu] PICA200 hardware renderer ready (atlas %dx%d RGBA5551)", ATLAS_W, ATLAS_H);
@@ -753,7 +768,9 @@ void gpu_ppu_fini(void) {
         s_dvlb = NULL;
     }
     if (s_ibo) { linearFree(s_ibo); s_ibo = NULL; }
-    if (s_vbo) { linearFree(s_vbo); s_vbo = NULL; }
+    for (int i = 0; i < 2; i++) {
+        if (s_vbo[i]) { linearFree(s_vbo[i]); s_vbo[i] = NULL; }
+    }
     if (s_atlas_ok) { C3D_TexDelete(&s_atlas); s_atlas_ok = false; }
     if (s_fb_target) { C3D_RenderTargetDelete(s_fb_target); s_fb_target = NULL; }
     if (s_fb_tex_ok) { C3D_TexDelete(&s_fb_tex); s_fb_tex_ok = false; }
@@ -883,7 +900,7 @@ static void draw_bg_layer(const snes_t *s, const snes_gpu_band_t *b, int bg, int
         int sx1_fb = spans->x1[sp] < layer_x1_fb ? spans->x1[sp] : layer_x1_fb;
         if (sx0_fb >= sx1_fb) continue;
 
-        set_band_scissor(sx0_fb, sx1_fb, r0, r1);
+        if (!set_band_scissor(sx0_fb, sx1_fb, r0, r1)) continue;
 
         int x_snes_lo = sx0_fb - pad;
         int x_snes_hi = sx1_fb - pad;
@@ -1024,7 +1041,7 @@ static void draw_obj_layer(const snes_t *s, const snes_gpu_band_t *b, int cfg,
         int sx1_fb = spans->x1[sp];
         if (sx0_fb >= sx1_fb) continue;
 
-        set_band_scissor(sx0_fb, sx1_fb, r0, r1);
+        if (!set_band_scissor(sx0_fb, sx1_fb, r0, r1)) continue;
 
         /* Walk OAM 0..127 front-to-back. Stencil == 0 + INCR on both dfail
          * and pass ensures lower OAM indices always win the sprite slot over
@@ -1073,6 +1090,12 @@ static void draw_obj_layer(const snes_t *s, const snes_gpu_band_t *b, int cfg,
 }
 
 static void restore_c2d_state(void) {
+    for (int stage = 0; stage < 4; stage++)
+        C3D_TexEnvInit(C3D_GetTexEnv(stage));
+    /* Unbind unit 0 so the next frame's C3D_TexBind(0, &s_atlas) always
+     * marks unit 0 dirty and flushes PICA200's texture cache after tile updates. */
+    C3D_TexBind(0, NULL);
+    C3D_DepthMap(true, -1.0f, 0.0f);
     C3D_SetScissor(GPU_SCISSOR_DISABLE, 0, 0, 0, 0);
     C3D_AlphaTest(false, GPU_ALWAYS, 0);
     C3D_StencilTest(false, GPU_ALWAYS, 0, 0xFF, 0);
@@ -1081,6 +1104,13 @@ static void restore_c2d_state(void) {
                    GPU_SRC_ALPHA, GPU_ONE_MINUS_SRC_ALPHA,
                    GPU_SRC_ALPHA, GPU_ONE_MINUS_SRC_ALPHA);
     C2D_Prepare();
+}
+
+void gpu_ppu_clear_target(void) {
+    if (!s_ready || !s_fb_target) return;
+    /* RGBA8 opaque black (0x000000FF) + depth 0 + stencil 0, queued at the
+     * head of the GX queue before any P3D commands are emitted. */
+    C3D_RenderTargetClear(s_fb_target, C3D_CLEAR_ALL, 0x000000FFu, 0);
 }
 
 bool gpu_ppu_render(const snes_t *s, const snes_gpu_frame_t *gf,
@@ -1101,13 +1131,13 @@ bool gpu_ppu_render(const snes_t *s, const snes_gpu_frame_t *gf,
     const int lines = gf->vis_lines;
     const uint16_t *backdrops = snes_gpu_backdrops(s);
 
-    /* Clear color, depth (0), and stencil (0) on our 512x256 VRAM target. */
-    C2D_TargetClear(s_fb_target, C2D_Color32(0, 0, 0, 0xFF));
+    C2D_Flush();
+    s_vbo_cur ^= 1u;
     C3D_FrameDrawOn(s_fb_target);
 
     C3D_BindProgram(&s_prog);
     C3D_SetAttrInfo(&s_attr);
-    C3D_SetBufInfo(&s_buf);
+    C3D_SetBufInfo(&s_buf[s_vbo_cur]);
     C3D_FVUnifSet(GPU_VERTEX_SHADER, VSH_FVEC_POS_SCALE,
                   2.0f / (float)FB_W, -2.0f / (float)FB_H, -1.0f / 16.0f, 0.0f);
     C3D_FVUnifSet(GPU_VERTEX_SHADER, VSH_FVEC_POS_BIAS,
@@ -1183,7 +1213,7 @@ bool gpu_ppu_render(const snes_t *s, const snes_gpu_frame_t *gf,
         flush_batch();
         C3D_DepthTest(false, GPU_ALWAYS, GPU_WRITE_COLOR);
         C3D_StencilTest(false, GPU_ALWAYS, 0, 0xFF, 0);
-        set_band_scissor(0, width, r0, r1);
+        if (!set_band_scissor(0, width, r0, r1)) continue;
         draw_backdrop_strips(backdrops, r0, r1, width,
                              fixed_math && ((math_layers & 0x20u) != 0u),
                              b->fixed_color, sub_mode, fixed_half);
@@ -1251,12 +1281,13 @@ bool gpu_ppu_render(const snes_t *s, const snes_gpu_frame_t *gf,
             if (cspans.n > 0) {
                 flush_batch();
                 C3D_DepthTest(false, GPU_ALWAYS, GPU_WRITE_COLOR);
-                set_band_scissor(0, width, r0, r1);
-                set_tev_mode(TEV_SOLID);
-                set_blend_mode(BLEND_OPAQUE);
-                for (int cs = 0; cs < cspans.n; cs++)
-                    emit_quad(cspans.x0[cs], r0, cspans.x1[cs], r1, 0,
-                              0, 0, 0, 0, pack_rgba(0, 0, 0, 255));
+                if (set_band_scissor(0, width, r0, r1)) {
+                    set_tev_mode(TEV_SOLID);
+                    set_blend_mode(BLEND_OPAQUE);
+                    for (int cs = 0; cs < cspans.n; cs++)
+                        emit_quad(cspans.x0[cs], r0, cspans.x1[cs], r1, 0,
+                                  0, 0, 0, 0, pack_rgba(0, 0, 0, 255));
+                }
             }
         }
 
@@ -1265,10 +1296,11 @@ bool gpu_ppu_render(const snes_t *s, const snes_gpu_frame_t *gf,
             uint8_t dark_a = (uint8_t)(((15u - bright) * 255u + 7u) / 15u);
             flush_batch();
             C3D_DepthTest(false, GPU_ALWAYS, GPU_WRITE_COLOR);
-            set_band_scissor(0, width, r0, r1);
-            set_tev_mode(TEV_SOLID);
-            set_blend_mode(BLEND_ALPHA);
-            emit_quad(0, r0, width, r1, 0, 0, 0, 0, 0, pack_rgba(0, 0, 0, dark_a));
+            if (set_band_scissor(0, width, r0, r1)) {
+                set_tev_mode(TEV_SOLID);
+                set_blend_mode(BLEND_ALPHA);
+                emit_quad(0, r0, width, r1, 0, 0, 0, 0, 0, pack_rgba(0, 0, 0, dark_a));
+            }
         }
     }
 
