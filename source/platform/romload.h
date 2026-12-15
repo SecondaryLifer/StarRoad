@@ -2,7 +2,7 @@
  *
  * Public builds don't contain the game: the player puts their own dump of
  * Super Mario RPG: Legend of the Seven Stars (USA) on the SD card, in
- * sdmc:/3ds/SuperMarioRPG/ under any name ending in .sfc or .smc (copier
+ * sdmc:/3ds/StarRoad/ under any name ending in .sfc or .smc (copier
  * headers are fine). Personal builds can still carry it as romfs:/smrpg.sfc.
  */
 #ifndef SMRPG_PLATFORM_ROMLOAD_H
@@ -11,7 +11,7 @@
 #include <stddef.h>
 #include <stdint.h>
 
-#define ROM_DIR "sdmc:/3ds/SuperMarioRPG"
+#define ROM_DIR "sdmc:/3ds/StarRoad"
 
 /* Loads and checks the ROM. On success returns a malloc'd headerless image
  * (caller frees) and its size. On failure returns NULL and writes a short

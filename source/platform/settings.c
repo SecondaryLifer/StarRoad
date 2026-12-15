@@ -4,7 +4,7 @@
 #include <stdio.h>
 #include <sys/stat.h>
 
-#define CFG_DIR  "sdmc:/3ds/SuperMarioRPG"
+#define CFG_DIR  "sdmc:/3ds/StarRoad"
 #define CFG_PATH CFG_DIR "/config.ini"
 
 settings_t g_settings = {

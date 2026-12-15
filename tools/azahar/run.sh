@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Headless Azahar runner for the SMRPG 3DS build.
+# Headless Azahar runner for the Star Road build.
 #
 #   tools/azahar/run.sh [options] [file.3dsx|file.cia]
 #
@@ -27,7 +27,7 @@
 #       --widescreen      seed config.ini widescreen=1
 #       --config K=V      add a config.ini line (repeatable)
 #       --sdfile SRC:DST  copy SRC to DST on the emulated SD card (repeatable),
-#                         e.g. --sdfile user/smrpg.sfc:3ds/SuperMarioRPG/game.sfc
+#                         e.g. --sdfile user/smrpg.sfc:3ds/StarRoad/game.sfc
 #       --no-dsp          don't provide dspfirm.cdc (tests the silent path)
 #       --o3ds            emulate an Old 3DS (is_new_3ds=false; pair with -c 100)
 #       --gdb PORT        enable Azahar's GDB stub on PORT (emulation waits for
@@ -39,7 +39,7 @@
 # Needs: Xvfb, ImageMagick (import, magick), python3. Key injection uses
 # python-xlib (XTEST) if importable, else xdotool.
 #
-# Default file: SuperMarioRPG.3dsx (or SuperMarioRPG.cia with --cia) in the
+# Default file: StarRoad.3dsx (or StarRoad.cia with --cia) in the
 # repo root.
 set -uo pipefail
 
@@ -95,7 +95,7 @@ while [ $# -gt 0 ]; do
 done
 
 if [ -z "$FILE" ]; then
-    if [ "$MODE" = cia ]; then FILE="$REPO/SuperMarioRPG.cia"; else FILE="$REPO/SuperMarioRPG.3dsx"; fi
+    if [ "$MODE" = cia ]; then FILE="$REPO/StarRoad.cia"; else FILE="$REPO/StarRoad.3dsx"; fi
 fi
 case "$FILE" in *.cia) MODE=cia ;; esac
 FILE="$(realpath "$FILE")"
@@ -236,9 +236,9 @@ for c in "$HOME/.config/azahar-emu/sysdata/dspfirm.cdc" "$HOME/.local/share/azah
     [ -f "$c" ] && { DSPFIRM="$c"; break; }
 done
 if [ -n "$SCALE" ] || [ "$WIDE" = 1 ] || [ -n "$EXTRA_CFG" ]; then
-    mkdir -p "$SDMC/3ds/SuperMarioRPG"
+    mkdir -p "$SDMC/3ds/StarRoad"
     { [ -n "$SCALE" ] && printf "scale=%d\n" "$SCALE"; printf "widescreen=%d\n" "$WIDE"; printf "%s" "$EXTRA_CFG"; } \
-        > "$SDMC/3ds/SuperMarioRPG/config.ini"
+        > "$SDMC/3ds/StarRoad/config.ini"
 fi
 for spec in "${SDFILES[@]}"; do
     src="${spec%%:*}"; dst="${spec#*:}"
@@ -420,7 +420,7 @@ stop_azahar
 
 # --------------------------------------------------------------- summary --
 cp "$LOG" "$OUT/azahar_log.txt" 2>/dev/null
-[ -f "$SDMC/3ds/SuperMarioRPG/save.srm" ] && cp "$SDMC/3ds/SuperMarioRPG/save.srm" "$OUT/save.srm"
+[ -f "$SDMC/3ds/StarRoad/save.srm" ] && cp "$SDMC/3ds/StarRoad/save.srm" "$OUT/save.srm"
 echo
 echo "================ SUMMARY ================"
 if [ $SURVIVED = 1 ]; then

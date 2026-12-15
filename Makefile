@@ -1,5 +1,5 @@
 #---------------------------------------------------------------------------------
-# SMRPG 3DS port -- top-level (host) orchestration.
+# Star Road (3DS port) -- top-level (host) orchestration.
 #
 # Coordinates three phases:
 #   1. Host-side asset extraction (Python venv): stages romfs/smrpg.sfc.
@@ -24,7 +24,7 @@
 #---------------------------------------------------------------------------------
 
 TOPDIR    := $(CURDIR)
-TARGET    := SuperMarioRPG
+TARGET    := StarRoad
 PYTHON    := $(TOPDIR)/.venv/bin/python
 ROM       := $(TOPDIR)/user/smrpg.sfc
 ROMFS_DIR := $(TOPDIR)/romfs
@@ -42,7 +42,7 @@ TRANSPILE_ENTRY      := CODE_C07F90
 #---------------------------------------------------------------------------------
 # CIA pipeline (host)
 #---------------------------------------------------------------------------------
-RSF        := $(TOPDIR)/cia/SuperMarioRPG.rsf
+RSF        := $(TOPDIR)/cia/StarRoad.rsf
 BANNER_PNG := $(TOPDIR)/assets/banner.png
 BANNER_WAV := $(TOPDIR)/assets/banner.wav
 BANNER_BIN := $(TOPDIR)/build/banner.bin
@@ -202,16 +202,16 @@ $(TARGET).cia: $(TARGET).elf $(TARGET).smdh $(BANNER_BIN) $(RSF)
 
 #---------------------------------------------------------------------------------
 # Public test build: no ROM inside. Players put their own dump in
-# sdmc:/3ds/SuperMarioRPG/ (source/platform/romload.c).
+# sdmc:/3ds/StarRoad/ (source/platform/romload.c).
 #---------------------------------------------------------------------------------
 DIST_DIR  := $(TOPDIR)/dist
-DIST_NAME := SuperMarioRPG-3DS-test-$(shell date +%Y%m%d)
+DIST_NAME := StarRoad-test-$(shell date +%Y%m%d)
 
 dist:
 	@echo "[dist] building ROM-free public distribution (NO_NATIVE=1)"
 	@rm -f $(TARGET).3dsx $(TARGET).cia $(TARGET).smdh $(TARGET).elf
 	@rm -rf $(DIST_DIR)/romfs && mkdir -p $(DIST_DIR)/romfs
-	@echo "Put your own Super Mario RPG (USA) ROM in sdmc:/3ds/SuperMarioRPG/" > $(DIST_DIR)/romfs/README.txt
+	@echo "Put your own Super Mario RPG (USA) ROM in sdmc:/3ds/StarRoad/" > $(DIST_DIR)/romfs/README.txt
 	@$(MAKE) --no-print-directory ROMFS=dist/romfs NO_NATIVE=1 xcompile
 	@$(MAKE) --no-print-directory ROMFS=dist/romfs NO_NATIVE=1 cia
 	@$(PYTHON) tools/check_no_rom.py $(ROM) $(TARGET).elf $(TARGET).3dsx $(TARGET).cia $(DIST_DIR)/romfs

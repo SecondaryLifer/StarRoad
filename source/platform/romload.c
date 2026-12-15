@@ -125,7 +125,7 @@ uint8_t *rom_load(size_t *size, char *msg, size_t msg_len) {
             snprintf(msg, msg_len, "\"%.40s\" is a different version\n(CRC32 %08lX).\nNeeded: Super Mario RPG (USA),\nCRC32 %08X.", wrong, (unsigned long)wrong_crc, ROM_CRC32);
         dbg_log("[rom] rejected %s (size %ld crc %08lX)", wrong, wrong_size, (unsigned long)wrong_crc);
     } else {
-        snprintf(msg, msg_len, "No ROM found.\nCopy your Super Mario RPG (USA)\ndump (.sfc or .smc) to the SD card:\n/3ds/SuperMarioRPG/");
+        snprintf(msg, msg_len, "No ROM found.\nCopy your Super Mario RPG (USA)\ndump (.sfc or .smc) to the SD card:\n/3ds/StarRoad/");
         dbg_log("[rom] none in " ROM_DIR);
     }
     return NULL;

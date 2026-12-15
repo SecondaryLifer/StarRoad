@@ -3,9 +3,9 @@
 # against libctru. UniqueId is in the homebrew range (0xFF000-0xFFFFF).
 
 BasicInfo:
-  Title                   : "SuperMarioRPG"
+  Title                   : "StarRoad"
   CompanyCode             : "00"
-  ProductCode             : "CTR-P-SMRP"
+  ProductCode             : "CTR-P-STRD"
   ContentType             : Application
   Logo                    : Homebrew
 

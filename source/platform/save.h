@@ -1,4 +1,4 @@
-/* Battery save (SNES BW-RAM) <-> sdmc:/3ds/SuperMarioRPG/save.srm. */
+/* Battery save (SNES BW-RAM) <-> sdmc:/3ds/StarRoad/save.srm. */
 #ifndef SMRPG_PLATFORM_SAVE_H
 #define SMRPG_PLATFORM_SAVE_H
 

@@ -1,5 +1,5 @@
-SUPER MARIO RPG 3DS - TEST BUILD
-================================
+STAR ROAD - TEST BUILD
+======================
 
 A fan-made 3DS app that runs Super Mario RPG: Legend of the Seven Stars
 (SNES, 1996). It does NOT contain the game: you need your own copy, dumped
@@ -23,13 +23,13 @@ WHAT YOU NEED
 
 SETUP
 -----
-1. Install SuperMarioRPG.cia with FBI (or copy SuperMarioRPG.3dsx to
+1. Install StarRoad.cia with FBI (or copy StarRoad.3dsx to
    sd:/3ds/).
 2. Copy your ROM into this folder on the SD card (any file name):
-       sd:/3ds/SuperMarioRPG/
+       sd:/3ds/StarRoad/
    The app creates the folder the first time you start it, so you can also
    start it once, then copy the ROM.
-3. Start "Super Mario RPG 3DS".
+3. Start "Star Road".
 
 If the ROM is missing or the wrong version, the bottom screen says so.
 
@@ -50,7 +50,7 @@ Bottom screen (touch):
            fast-forward speed, ZR mode, FPS counter
   Info     console, speed and frame numbers (useful for bug reports)
 
-In-game saves are stored in sd:/3ds/SuperMarioRPG/save.srm.
+In-game saves are stored in sd:/3ds/StarRoad/save.srm.
 
 
 OLD 3DS vs NEW 3DS
@@ -74,7 +74,7 @@ KNOWN ISSUES
 ------------
 * Being investigated: talking to the Toad in Mario's house can leave the
   text box stuck. If it happens to you, please send a save state from
-  just before talking to him (sd:/3ds/SuperMarioRPG/state1.sav etc.) and
+  just before talking to him (sd:/3ds/StarRoad/state1.sav etc.) and
   save.srm.
 * Widescreen is experimental: battles, menus, the world map and most
   cutscenes stay 4:3 on purpose; some rooms may show odd tiles or

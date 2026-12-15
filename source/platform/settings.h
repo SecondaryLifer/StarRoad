@@ -1,4 +1,4 @@
-/* User settings, kept in sdmc:/3ds/SuperMarioRPG/config.ini as key=value
+/* User settings, kept in sdmc:/3ds/StarRoad/config.ini as key=value
  * lines. Changed from the bottom-screen settings page. Unknown keys are
  * ignored, so older and newer builds can share the file. */
 #ifndef SMRPG_PLATFORM_SETTINGS_H

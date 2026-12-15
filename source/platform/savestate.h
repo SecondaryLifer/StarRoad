@@ -1,4 +1,4 @@
-/* Save states <-> sdmc:/3ds/SuperMarioRPG/state<N>.sav (N = 1..STATE_SLOTS).
+/* Save states <-> sdmc:/3ds/StarRoad/state<N>.sav (N = 1..STATE_SLOTS).
  *
  * The in-game save slots (BW-RAM $0000-$1FFF) are not rolled back by a
  * load: they keep their current contents, so loading an old state never

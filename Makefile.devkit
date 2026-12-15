@@ -1,11 +1,11 @@
 #---------------------------------------------------------------------------------
-# SMRPG 3DS port -- inner cross-compile (devkitPro / devkitARM).
+# Star Road (3DS port) -- inner cross-compile (devkitPro / devkitARM).
 #
 # Invoked either:
 #   * from inside the devkitpro/devkitarm Docker container (preferred on Arch),
 #   * or directly on a host that has devkitPro installed.
 #
-# Produces SuperMarioRPG.elf, SuperMarioRPG.smdh, and SuperMarioRPG.3dsx in
+# Produces StarRoad.elf, StarRoad.smdh, and StarRoad.3dsx in
 # the project root. The .cia packaging step lives in the top-level Makefile.
 #---------------------------------------------------------------------------------
 
@@ -16,7 +16,7 @@ endif
 TOPDIR ?= $(CURDIR)
 include $(DEVKITARM)/3ds_rules
 
-TARGET   := SuperMarioRPG
+TARGET   := StarRoad
 BUILD    := build
 
 # STUB_CORE=1 swaps the real SNES runtime (source/core/) for a test-pattern
@@ -46,7 +46,7 @@ DATA     := data
 INCLUDES := include source
 ROMFS    ?= romfs
 
-APP_TITLE       := Super Mario RPG 3DS
+APP_TITLE       := Star Road
 APP_DESCRIPTION := Test build - needs your own ROM
 APP_AUTHOR      := nekomian
 

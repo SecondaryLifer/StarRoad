@@ -3,7 +3,7 @@
  * Mario's comes from the ROM. The others are copied out of VRAM/CGRAM the
  * first time the game's own menu shows them (they only exist once that
  * character has joined), then cached on the SD card in
- * sdmc:/3ds/SuperMarioRPG/portraits.bin so they are there next boot.
+ * sdmc:/3ds/StarRoad/portraits.bin so they are there next boot.
  */
 #ifndef SMRPG_BOTTOMSCREEN_PORTRAITS_H
 #define SMRPG_BOTTOMSCREEN_PORTRAITS_H

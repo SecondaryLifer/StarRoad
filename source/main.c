@@ -1,4 +1,4 @@
-/* SMRPG 3DS -- frontend.
+/* Star Road -- frontend.
  *
  * Runs the portable SNES + SA-1 runtime (source/core/, contract in
  * core/snes.h) one NTSC frame per loop iteration (more when fast-
@@ -6,7 +6,7 @@
  *   top screen    : SNES picture, 4:3 / stretched / 1:1 (video.c)
  *   bottom screen : party / items / save states / settings / info (ui.c)
  *   audio         : 32 kHz stereo via NDSP (audio.c)
- *   save          : BW-RAM <-> sdmc:/3ds/SuperMarioRPG/save.srm (save.c)
+ *   save          : BW-RAM <-> sdmc:/3ds/StarRoad/save.srm (save.c)
  *
  * The PPU picture is drawn by render.c, on core 2 (New 3DS), core 1 (Old
  * 3DS) or inline, skipping frames when it can't keep up.
@@ -20,6 +20,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/stat.h>
 
 #include "bottomscreen/game_font.h"
 #include "bottomscreen/game_state.h"
@@ -37,7 +38,7 @@
 #include "platform/video.h"
 
 /* The core is an interpreter with shallow call depth; 256 KB is plenty
- * (matches StackSize in cia/SuperMarioRPG.rsf). */
+ * (matches StackSize in cia/StarRoad.rsf). */
 unsigned int __stacksize__ = 256 * 1024;
 
 /* Widescreen: 32 extra SNES pixels per side, 320x224 shown at 400x240 with
@@ -75,7 +76,18 @@ static void calibrate(void) {
 
 static char s_rom_msg[256];
 
-/* Replay (testing): sdmc:/3ds/SuperMarioRPG/replay.txt holds "<frame>
+/* Builds before the Star Road name kept their files (ROM, battery save,
+ * states, settings) in sdmc:/3ds/SuperMarioRPG/. Move that folder over
+ * once, so updating keeps everything. */
+static void migrate_old_dir(void) {
+    static const char *const old_dir = "sdmc:/3ds/SuperMarioRPG";
+    struct stat st;
+    if (stat(ROM_DIR, &st) == 0 || stat(old_dir, &st) != 0) return;
+    int rc = rename(old_dir, ROM_DIR);
+    dbg_log("[main] moved %s -> %s: %s", old_dir, ROM_DIR, rc == 0 ? "ok" : "failed");
+}
+
+/* Replay (testing): sdmc:/3ds/StarRoad/replay.txt holds "<frame>
  * <hexmask>" lines like the host's input scripts. When present it drives
  * the pad frame-exactly instead of the buttons, and state checksums are
  * logged every 500 frames to compare with `smrpg_host -T 500`. */
@@ -177,13 +189,14 @@ int main(int argc, char **argv) {
     osSetSpeedupEnable(true);           /* New 3DS: 804 MHz + L2 */
     gfxInitDefault();
     dbg_install_exception_handler();
-    dbg_log("[main] SMRPG 3DS frontend start (built " __DATE__ " " __TIME__ ")");
+    dbg_log("[main] Star Road frontend start (built " __DATE__ " " __TIME__ ")");
 
     bool new3ds = false;
     APT_CheckNew3DS(&new3ds);
 
     Result rfs = romfsInit();
     if (R_FAILED(rfs)) dbg_log("[main] romfsInit failed 0x%08lx", (unsigned long)rfs);
+    migrate_old_dir();
 
     C3D_Init(C3D_DEFAULT_CMDBUF_SIZE);
     C2D_Init(C2D_DEFAULT_MAX_OBJECTS * 2);   /* the bottom-screen frames are many small rects */

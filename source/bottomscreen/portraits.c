@@ -22,7 +22,7 @@
 #define ANIM_PTRS_ROM   0x252000u
 #define MENU_SEQ_IDX    2u
 
-#define CACHE_DIR   "sdmc:/3ds/SuperMarioRPG"
+#define CACHE_DIR   "sdmc:/3ds/StarRoad"
 #define CACHE_PATH  CACHE_DIR "/portraits.bin"
 #define CACHE_MAGIC 0x32504D53u          /* "SMP2" */
 

@@ -8,7 +8,7 @@
 #include <sys/stat.h>
 #include <time.h>
 
-#define STATE_DIR "sdmc:/3ds/SuperMarioRPG"
+#define STATE_DIR "sdmc:/3ds/StarRoad"
 #define SRAM_SLOTS_SIZE 0x2000   /* the game's own save slots, see save.c */
 
 /* Frontend header in front of the core state: the SD card's file times

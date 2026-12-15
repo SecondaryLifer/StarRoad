@@ -496,7 +496,7 @@ static ui_action_t tap_states(int x, int y) {
 void ui_draw_top_notice(C3D_RenderTarget *top, const char *error) {
     (void)top;   /* the scene is already open on the top screen */
     static const char *const lines[] = {
-        "Super Mario RPG 3DS",
+        "Star Road",
         "",
         "This app needs your own copy of the game.",
         "See the bottom screen for what to do.",

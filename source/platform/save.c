@@ -6,7 +6,7 @@
 #include <string.h>
 #include <sys/stat.h>
 
-#define SAVE_DIR  "sdmc:/3ds/SuperMarioRPG"
+#define SAVE_DIR  "sdmc:/3ds/StarRoad"
 #define SAVE_PATH SAVE_DIR "/save.srm"
 #define SAVE_TMP  SAVE_DIR "/save.srm.tmp"
 
