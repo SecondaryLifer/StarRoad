@@ -22,7 +22,7 @@ CORE_SRC := $(CORE_BASE) $(wildcard $(ROOT)/source/game/generated/*.c)
 CORE_HDR := $(wildcard $(CORE)/*.h)
 
 .PHONY: all test clean
-all: $(OUT)/smrpg_host $(OUT)/test_cpu $(OUT)/test_ppu $(OUT)/test_apu $(OUT)/test_sa1 $(OUT)/oracle
+all: $(OUT)/smrpg_host $(OUT)/test_cpu $(OUT)/test_ppu $(OUT)/test_apu $(OUT)/test_sa1 $(OUT)/test_gpu_snap $(OUT)/oracle
 
 $(OUT)/smrpg_host: smrpg_host.c $(CORE_SRC) $(CORE_HDR)
 	@mkdir -p $(OUT)
@@ -44,16 +44,21 @@ $(OUT)/test_sa1: test_sa1.c $(CORE_BASE) $(CORE_HDR)
 	@mkdir -p $(OUT)
 	$(CC) $(CFLAGS) -UNATIVE -USMRPG_NATIVE -o $@ test_sa1.c $(CORE_BASE)
 
+$(OUT)/test_gpu_snap: test_gpu_snap.c $(CORE_BASE) $(CORE_HDR)
+	@mkdir -p $(OUT)
+	$(CC) $(CFLAGS) -UNATIVE -USMRPG_NATIVE -o $@ test_gpu_snap.c $(CORE_BASE)
+
 $(OUT)/oracle: $(ROOT)/tools/oracle/oracle.c
 	@mkdir -p $(OUT)
 	$(CC) -O2 -Wall -o $@ $< -ldl
 
-test: $(OUT)/test_cpu $(OUT)/test_ppu $(OUT)/test_apu $(OUT)/test_sa1
+test: $(OUT)/test_cpu $(OUT)/test_ppu $(OUT)/test_apu $(OUT)/test_sa1 $(OUT)/test_gpu_snap
 	@test -d $(OUT)/sst || python3 fetch_sst.py $(OUT)/sst
 	$(OUT)/test_cpu $(OUT)/sst
 	$(OUT)/test_ppu
 	$(OUT)/test_apu
 	$(OUT)/test_sa1
+	$(OUT)/test_gpu_snap
 
 clean:
-	rm -f $(OUT)/smrpg_host $(OUT)/test_cpu $(OUT)/test_ppu $(OUT)/test_apu $(OUT)/test_sa1 $(OUT)/oracle
+	rm -f $(OUT)/smrpg_host $(OUT)/test_cpu $(OUT)/test_ppu $(OUT)/test_apu $(OUT)/test_sa1 $(OUT)/test_gpu_snap $(OUT)/oracle

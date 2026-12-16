@@ -41,6 +41,14 @@ static int       s_pending;          /* emulated frames in the current log */
 static volatile u64 s_work_ticks;
 static volatile u32 s_work_frames;
 static u32       s_stat_emulated, s_stat_drawn;
+/* Ordering between software pictures and GPU frames: every emulated frame
+ * gets a stamp; a software picture carries the stamp of the frame it shows,
+ * and one older than the last frame the GPU drew is never handed out (it
+ * would show the game going back in time for a frame). */
+static u32       s_emu_stamp;        /* stamp of the newest emulated frame */
+static u32       s_gpu_stamp;        /* stamp of the newest GPU-drawn frame */
+static u32       s_job_stamp;        /* stamp of the frame the current job draws */
+static u32       s_buf_stamp[2];
 
 /* Branchless SWAR conversion of two packed BGR555 pixels (0bbbbbgggggrrrrr)
  * to two packed RGB565 pixels (rrrrrggggggbbbbb) in registers with 0 bytes
@@ -203,6 +211,7 @@ int render_core1_percent(void) { return s_core1_pct; }
 static void finish(void) {
     __dmb();
     if (s_job.render_from < s_job.len) {
+        s_buf_stamp[s_job_buf] = s_job_stamp;
         s_latest = s_job_buf;
         s_seq++;
     }
@@ -247,17 +256,34 @@ void render_fini(void) {
 }
 
 void render_notify_gpu_frame(snes_t *s, bool drawn) {
-    if (s_mode != RENDER_INLINE) poll();
+    bool idle = poll();
+    s_emu_stamp++;
     s_stat_emulated++;
-    if (drawn) s_stat_drawn++;
-    snes_drop_render_log(s);
-    s_need_fast_resync = true;
-    s_pending = 0;
+    if (drawn) {
+        s_stat_drawn++;
+        s_gpu_stamp = s_emu_stamp;
+    }
+    if (idle) {
+        /* Bring the render PPU to the end of this frame now, while no job
+         * uses it. If the next frame falls back to software, its log is
+         * then complete and it gets drawn; resyncing only at that point
+         * would throw its log away and show nothing new for that frame. */
+        snes_render_resync_fast(s);
+        s_need_fast_resync = false;
+        s_pending = 0;
+    } else if (++s_pending >= MAX_PENDING) {
+        /* A software job is still running: keep the log (replayed later
+         * like any skipped frame) unless it grows too long. */
+        snes_drop_render_log(s);
+        s_need_fast_resync = true;
+        s_pending = 0;
+    }
 }
 
 void render_frame_done(snes_t *s, bool want_picture, int max_skip) {
     s_pending++;
     s_stat_emulated++;
+    s_emu_stamp++;
     if (max_skip > MAX_PENDING - 1) max_skip = MAX_PENDING - 1;
     if (max_skip < 0) max_skip = 0;
     bool must = s_pending > max_skip;
@@ -280,6 +306,7 @@ void render_frame_done(snes_t *s, bool want_picture, int max_skip) {
         s_job_lines = snes_visible_lines(s);
         run_job(0);
         if (want_picture && s_job.render_from < s_job.len) {
+            s_buf_stamp[s_job_buf] = s_emu_stamp;
             s_latest = s_job_buf;
             s_seq++;
             s_stat_drawn++;
@@ -314,6 +341,7 @@ void render_frame_done(snes_t *s, bool want_picture, int max_skip) {
     if (s_workers > 1) snes_render_job_split(s, &s_jobs[0], &s_jobs[1], s_split);
     s_job_buf = (s_latest + 1) & 1;
     s_job_lines = snes_visible_lines(s);
+    s_job_stamp = s_emu_stamp;
     s_busy = true;
     s_pending = 0;
     __dmb();
@@ -327,6 +355,7 @@ const uint16_t *render_latest(int *width, int *lines, uint32_t *seq) {
     if (s_mode != RENDER_INLINE) poll();
     if (seq) *seq = s_seq;
     if (s_latest < 0) return NULL;
+    if ((int32_t)(s_buf_stamp[s_latest] - s_gpu_stamp) < 0) return NULL;   /* older than the GPU's */
     if (width) *width = s_buf_width[s_latest];
     if (lines) *lines = s_buf_lines[s_latest];
     return s_buf[s_latest];

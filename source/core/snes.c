@@ -270,6 +270,85 @@ void snes_render_resync_fast(snes_t *s) {
     s->plog_frame_at[0] = s->plog_frame_at[1] = 0;
 }
 
+/* GPU renderer memory snapshot.
+ *
+ * snes_run_frame() returns at the end of VBlank, after the game's NMI has
+ * already uploaded VRAM/CGRAM/OAM for the *next* frame, while the GPU bands
+ * hold this frame's registers. Drawing them together pairs frame N's scroll,
+ * OBSEL, BG bases and layer enables with frame N+1's tiles, tilemaps,
+ * palettes and sprite table: sprites jump around and menus flash for a frame
+ * (GitHub issue #2). The snapshot keeps a copy of the three memories as they
+ * were at the start of VBlank, i.e. what the visible lines showed (the GPU
+ * path already refuses frames whose memory changes mid-display).
+ *
+ * Kept outside snes_t on purpose: snes_t's layout is part of the save-state
+ * format. Only one machine at a time uses it (the 3DS app); the owner check
+ * keeps any other instance on the live memories. ppu.vram_dirty_gpu and
+ * ppu.cgram_dirty_gpu mean "written since the last snapshot" while it is on;
+ * the masks reported to the GPU are the ones latched into the snapshot. */
+typedef struct {
+    const snes_t *owner;
+    uint64_t vram_report;     /* snapshot blocks changed since the last take */
+    uint16_t cgram_report;    /* snapshot palettes changed since the last take */
+    uint16_t cgram[256];
+    uint8_t  oam[544];
+    uint16_t vram[0x8000];
+} gpu_snap_t;
+static gpu_snap_t *g_snap;
+
+int snes_gpu_snapshot_enable(snes_t *s) {
+    if (!s) return -1;
+    if (g_snap && g_snap->owner == s) return 0;
+    if (!g_snap) g_snap = (gpu_snap_t *)malloc(sizeof *g_snap);
+    if (!g_snap) return -1;
+    g_snap->owner = s;
+    memcpy(g_snap->vram, s->ppu.vram, sizeof g_snap->vram);
+    memcpy(g_snap->cgram, s->ppu.cgram, sizeof g_snap->cgram);
+    memcpy(g_snap->oam, s->ppu.oam, sizeof g_snap->oam);
+    g_snap->vram_report = ~0ULL;
+    g_snap->cgram_report = 0xFFFFu;
+    s->ppu.vram_dirty_gpu = 0;
+    s->ppu.cgram_dirty_gpu = 0;
+    return 0;
+}
+
+static inline gpu_snap_t *gpu_snap_of(const snes_t *s) {
+    return (g_snap && g_snap->owner == s) ? g_snap : NULL;
+}
+
+/* Start of VBlank: latch what the visible lines just showed. */
+static void gpu_snap_take(snes_t *s) {
+    gpu_snap_t *g = gpu_snap_of(s);
+    if (!g) return;
+    uint64_t m = s->ppu.vram_dirty_gpu;
+    g->vram_report |= m;
+    while (m) {
+        int k = __builtin_ctzll(m);
+        m &= m - 1;
+        memcpy(&g->vram[k * 512], &s->ppu.vram[k * 512], 512 * sizeof(uint16_t));
+    }
+    if (s->ppu.cgram_dirty_gpu) {
+        memcpy(g->cgram, s->ppu.cgram, sizeof g->cgram);
+        g->cgram_report |= s->ppu.cgram_dirty_gpu;
+    }
+    memcpy(g->oam, s->ppu.oam, sizeof g->oam);
+    s->ppu.vram_dirty_gpu = 0;
+    s->ppu.cgram_dirty_gpu = 0;
+}
+
+const uint8_t *snes_gpu_vram(const snes_t *s) {
+    const gpu_snap_t *g = gpu_snap_of(s);
+    return g ? (const uint8_t *)g->vram : (const uint8_t *)s->ppu.vram;
+}
+const uint16_t *snes_gpu_cgram(const snes_t *s) {
+    const gpu_snap_t *g = gpu_snap_of(s);
+    return g ? g->cgram : s->ppu.cgram;
+}
+const uint8_t *snes_gpu_oam(const snes_t *s) {
+    const gpu_snap_t *g = gpu_snap_of(s);
+    return g ? g->oam : s->ppu.oam;
+}
+
 void snes_take_gpu_frame(snes_t *s, snes_gpu_frame_t *out) {
     if (!s || !out) return;
     out->can_gpu = s->gpu_can && s->gpu_nbands > 0;
@@ -278,6 +357,16 @@ void snes_take_gpu_frame(snes_t *s, snes_gpu_frame_t *out) {
     out->nbands = s->gpu_nbands;
     if (s->gpu_nbands > 0)
         memcpy(out->bands, s->gpu_bands, (size_t)s->gpu_nbands * sizeof(snes_gpu_band_t));
+    gpu_snap_t *g = gpu_snap_of(s);
+    if (g) {
+        out->vram_dirty_blocks = g->vram_report;
+        out->cgram_dirty_pals = g->cgram_report;
+        if (out->can_gpu) {
+            g->vram_report = 0;
+            g->cgram_report = 0;
+        }
+        return;
+    }
     out->vram_dirty_blocks = s->ppu.vram_dirty_gpu;
     out->cgram_dirty_pals = s->ppu.cgram_dirty_gpu;
     if (out->can_gpu) {
@@ -1200,6 +1289,7 @@ static void run_frame_inner(snes_t *s) {
         if (line == vis + 1) {
             s->in_vblank = 1;
             s->rdnmi_flag = 1;
+            gpu_snap_take(s);
             ppu_vblank_start(&s->ppu);
             if (s->deferred) plog_push(s, PLOG(PLOG_VBLANK, 0, 0));
             if (s->nmitimen & 0x80) s->cpu.nmi_pending = 1;
@@ -1245,6 +1335,10 @@ snes_t *snes_create(void) {
 
 void snes_destroy(snes_t *s) {
     if (!s) return;
+    if (g_snap && g_snap->owner == s) {
+        free(g_snap);
+        g_snap = NULL;
+    }
     free(s->rppu);
     free(s->rppu2);
     free(s->plog[0]);

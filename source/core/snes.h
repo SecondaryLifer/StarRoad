@@ -163,6 +163,19 @@ int snes_gpu_ws_layer(const snes_t *s, int bg, int16_t *tc0_out, uint64_t *have_
 /* Per-scanline BGR555 backdrop (cgram[0]) captured at visible lines 1..vis_lines (indexed y - 1). */
 const uint16_t *snes_gpu_backdrops(const snes_t *s);
 
+/* GPU renderer memories. After snes_gpu_snapshot_enable() these are copies of
+ * VRAM / CGRAM / OAM taken at the start of the last VBlank, i.e. what the
+ * frame's visible lines showed, and snes_gpu_frame_t's dirty masks describe
+ * changes to these copies. snes_run_frame() returns after the game's NMI has
+ * already written the next frame's data into the live memories, so the GPU
+ * renderer must draw from these. Without the snapshot (or for another
+ * machine) they return the live memories. Enable once, for one machine;
+ * returns 0 on success. */
+int             snes_gpu_snapshot_enable(snes_t *s);
+const uint8_t  *snes_gpu_vram(const snes_t *s);   /* 64 KB */
+const uint16_t *snes_gpu_cgram(const snes_t *s);  /* 256 BGR555 colours */
+const uint8_t  *snes_gpu_oam(const snes_t *s);    /* 544 bytes */
+
 /* Widescreen (deferred rendering only): the render PPU draws `pad` extra
  * columns on each side (0 = off, max SNES_WS_MAX). Emulation is not
  * affected. Call between jobs. snes_render_wide() returns the wide picture

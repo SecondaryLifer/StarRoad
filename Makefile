@@ -216,7 +216,7 @@ $(TARGET).cia: $(TARGET).elf $(TARGET).smdh $(BANNER_BIN) $(RSF)
 # sdmc:/3ds/StarRoad/ (source/platform/romload.c).
 #---------------------------------------------------------------------------------
 DIST_DIR  := $(TOPDIR)/dist
-DIST_NAME ?= StarRoad-0.2.3
+DIST_NAME ?= StarRoad-0.2.4
 
 dist: native
 	@echo "[dist] building ROM-free public distribution"

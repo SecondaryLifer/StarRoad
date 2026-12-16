@@ -890,8 +890,8 @@ static void draw_bg_layer(const snes_t *s, const snes_gpu_band_t *b, int bg, int
                           int dx_prio1, int dx_prio2) {
     if (spans->n == 0) return;
 
-    const uint16_t *vram16 = (const uint16_t *)snes_vram(s);
-    const uint16_t *cgram  = snes_cgram(s);
+    const uint16_t *vram16 = (const uint16_t *)snes_gpu_vram(s);
+    const uint16_t *cgram  = snes_gpu_cgram(s);
     const unsigned mode    = b->bgmode & 7u;
     const int tile16       = (b->bgmode >> (4 + bg)) & 1;
     const int tsh          = tile16 ? 4 : 3;
@@ -1064,9 +1064,9 @@ static void draw_obj_layer(const snes_t *s, const snes_gpu_band_t *b, int cfg,
                            const int obj_dx[5]) {
     if (spans->n == 0) return;
 
-    const uint16_t *vram16 = (const uint16_t *)snes_vram(s);
-    const uint16_t *cgram  = snes_cgram(s);
-    const uint8_t  *oam    = snes_oam(s);
+    const uint16_t *vram16 = (const uint16_t *)snes_gpu_vram(s);
+    const uint16_t *cgram  = snes_gpu_cgram(s);
+    const uint8_t  *oam    = snes_gpu_oam(s);
     const unsigned size_sel  = (unsigned)b->obsel >> 5;
     const unsigned name_base = ((unsigned)b->obsel & 7u) << 13;
     const unsigned ns_off    = ((((unsigned)b->obsel >> 3) & 3u) + 1u) << 12;

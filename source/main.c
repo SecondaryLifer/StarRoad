@@ -241,6 +241,10 @@ int main(int argc, char **argv) {
                 snes_native_available() ? "loaded" : "absent");
     }
     render_mode_t rmode = snes ? render_init(snes) : RENDER_INLINE;
+    /* The GPU renderer draws from VRAM/CGRAM/OAM as they were when the
+     * frame was on screen, not after the NMI uploaded the next frame's. */
+    if (snes && gpu_ready && snes_gpu_snapshot_enable(snes) != 0)
+        dbg_log("[main] GPU memory snapshot unavailable (out of memory)");
     bool ws_on = g_settings.widescreen;
     if (snes && ws_on) render_set_widescreen(snes, WIDESCREEN_PAD);
     if (err) dbg_log("[main] ERROR: %s", err);

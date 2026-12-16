@@ -45,15 +45,17 @@ int render_core1_percent(void);
 void render_frame_done(snes_t *s, bool want_picture, int max_skip);
 
 /* Call instead of render_frame_done() when the GPU PPU rendered (or skipped
- * during fast-forward) the frame: drops the software render log without
- * waking the worker thread and flags a fast resync for the next software
- * fallback frame. */
+ * during fast-forward) the frame. Doesn't wake the worker: when it is idle,
+ * re-syncs the render PPU to the end of this frame and drops the log, so a
+ * software fallback frame right after still has its whole log; while a job
+ * is running the log is kept (bounded) instead. */
 void render_notify_gpu_frame(snes_t *s, bool drawn);
 
 /* Newest finished picture: width (256, or wider in widescreen) x lines
  * RGB565, VIDEO_TEX_W stride, in linear memory (ready for
- * GX_DisplayTransfer). NULL before the first. *seq (optional) changes
- * whenever a new picture is published. */
+ * GX_DisplayTransfer). NULL before the first, and NULL while the newest
+ * picture is older than the last frame the GPU PPU drew. *seq (optional)
+ * changes whenever a new picture is published. */
 const uint16_t *render_latest(int *width, int *lines, uint32_t *seq);
 
 /* Widescreen side columns (0 = off); waits for the worker to go idle. */

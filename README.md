@@ -75,10 +75,10 @@ Full instructions: [the player readme](docs/TESTING.md).
 
 ## Status
 
-Star Road plays from the intro through the field, menus and battles. Release 0.2.3
-fixes the Level-Up Bonus screen softlock and mid-dialogue softlocks (such as Toad's
-scenes in Mario's Pad and Mushroom Way) and adds stereoscopic 3D slider support,
-building on 0.2.1–0.2.2's real-hardware Old & New 3DS fixes and translated SA-1 code.
+Star Road plays from the intro through the field, menus and battles. Release 0.2.4
+fixes the black flashes and jumping sprites / menus during battles, on top of 0.2.3's
+Level-Up Bonus and mid-dialogue softlock fixes and stereoscopic 3D slider support,
+and 0.2.1–0.2.2's real-hardware Old & New 3DS fixes and translated SA-1 code.
 Real-console testing is still young, so bug reports (especially from Old 3DS and 2DS)
 remain very welcome.
 

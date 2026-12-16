@@ -1,11 +1,11 @@
-STAR ROAD 0.2.3
+STAR ROAD 0.2.4
 ===============
 
 A fan-made 3DS app that runs Super Mario RPG: Legend of the Seven Stars
 (SNES, 1996). It does NOT contain the game: you need your own copy, dumped
 from your own cartridge. Not affiliated with Nintendo or Square Enix.
 
-This is an early release (0.2.3). Expect bugs; please report them (see the end).
+This is an early release (0.2.4). Expect bugs; please report them (see the end).
 
 
 WHAT YOU NEED
@@ -64,6 +64,17 @@ OLD 3DS vs NEW 3DS
   Keep flyover and the world map) switch automatically to CPU drawing at
   around 30 drawn fps without stalling gameplay. Real Old 3DS reports are
   still very helpful while we keep tuning for console hardware.
+
+
+CHANGES IN 0.2.4
+----------------
+* Fixed the black flashes and the UI / sprites jumping around for a moment
+  during battles (GitHub issue #2), most noticeable when switching between the
+  A/B/X/Y menus, after attack animations and as a battle loads in. The GPU
+  renderer drew each frame with the next frame's tiles, palettes and sprite
+  table; it now uses them as they were while the frame was on screen.
+* Fixed an old picture flashing up for one frame whenever a scene switched
+  from GPU drawing to CPU drawing for a moment.
 
 
 CHANGES IN 0.2.3
