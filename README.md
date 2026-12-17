@@ -12,7 +12,7 @@ ahead of time.
 
 **Star Road contains no game data.** You need your own ROM of the USA version.
 
-**Join the Star Road & Star Haven 3DS Discord: [discord.gg/zHq9tH49Z](https://discord.gg/zHq9tH49Z)**
+**Join the Star Road & Star Haven 3DS Discord: [discord.gg/TN5K4PmHCT](https://discord.gg/TN5K4PmHCT)**
 for help, news about new versions, console testing and bug reports. Bug reports here on
 GitHub are welcome too.
 
